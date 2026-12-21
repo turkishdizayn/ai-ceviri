@@ -113,6 +113,7 @@ class TranslatorViewModel(application: Application) : AndroidViewModel(applicati
     )
 
     private val deviceTts = DeviceTextToSpeech(application)
+    private var ttsFallbackWarned = false
 
     private val pipeline = TranslationPipeline(
         stt = OpenAiSpeechToText({ settingsRepo.current.toOpenAiConfig() }, app.http),
@@ -121,6 +122,14 @@ class TranslatorViewModel(application: Application) : AndroidViewModel(applicati
             useDevice = { settingsRepo.current.useDeviceTts },
             cloud = OpenAiTextToSpeech({ settingsRepo.current.toOpenAiConfig() }, app.http),
             device = deviceTts,
+            onFallback = { e ->
+                if (!ttsFallbackWarned) {
+                    ttsFallbackWarned = true
+                    _state.update {
+                        it.copy(error = "Bulut sesi kullanılamadı, telefonun sesiyle okunuyor.\n${e.userMessage()}")
+                    }
+                }
+            },
         ),
         output = player,
     )

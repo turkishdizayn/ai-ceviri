@@ -50,7 +50,9 @@ class PipelineTest {
     private class FakeStt(var text: String, var lang: Language? = null) : SpeechToText {
         var lastHint: Language? = null
         var lastPrompt: String? = null
-        override suspend fun transcribe(clip: AudioClip, hint: Language?, prompt: String?): Transcript {
+        var lastCandidates: List<Language> = emptyList()
+        override suspend fun transcribe(clip: AudioClip, hint: Language?, prompt: String?, candidates: List<Language>): Transcript {
+            lastCandidates = candidates
             lastHint = hint
             lastPrompt = prompt
             return Transcript(text, lang)
@@ -131,7 +133,7 @@ class PipelineTest {
     @Test
     fun errorsAreReportedNotThrown() = runBlocking<Unit> {
         val failing = object : SpeechToText {
-            override suspend fun transcribe(clip: AudioClip, hint: Language?, prompt: String?): Transcript = throw ApiHttpException(401, "bad key")
+            override suspend fun transcribe(clip: AudioClip, hint: Language?, prompt: String?, candidates: List<Language>): Transcript = throw ApiHttpException(401, "bad key")
         }
         val pipeline = TranslationPipeline(failing, FakeTranslator(en), null, null)
         var failure: Throwable? = null
@@ -245,11 +247,13 @@ class PipelineTest {
     private fun ok(json: String) = HttpResponse(200, json.toByteArray())
 
     @Test
-    fun openAiEndToEndWithFakeHttp() = runBlocking<Unit> {
+    fun openAiEndToEndWithCurrentModels() = runBlocking<Unit> {
+        val wav = byteArrayOf(82, 73, 70, 70) // "RIFF"
+        val b64 = java.util.Base64.getEncoder().encodeToString(wav)
         val http = RecordingHttp(ArrayDeque(listOf(
-            ok("""{"text":"Merhaba"}"""),
+            ok("""{"text":"Merhaba","languages":["tr"]}"""),
             ok("""{"choices":[{"message":{"role":"assistant","content":"{\"src\":\"tr\",\"text\":\"Hello\"}"}}]}"""),
-            HttpResponse(200, byteArrayOf(1, 2, 3)),
+            ok("""{"choices":[{"message":{"role":"assistant","content":null,"audio":{"id":"a1","data":"$b64","transcript":"Hello"}}}]}"""),
         )))
         val cfg = { OpenAiConfig(apiKey = "sk-test", baseUrl = "https://example.com/v1/") }
         var played: SynthesizedAudio? = null
@@ -263,24 +267,91 @@ class PipelineTest {
         assertEquals(listOf(
             "https://example.com/v1/audio/transcriptions",
             "https://example.com/v1/chat/completions",
-            "https://example.com/v1/audio/speech",
+            "https://example.com/v1/chat/completions",
         ), http.calls.map { it.url })
         assertTrue(http.calls.all { it.headers["Authorization"] == "Bearer sk-test" })
 
+        // gpt-transcribe: languages[] (iki dil), tekil language ve temperature YOK
         val multipart = String(http.calls[0].body, Charsets.ISO_8859_1)
-        assertTrue("name=\"language\"\r\n\r\ntr\r\n" in multipart)
+        assertTrue("name=\"model\"\r\n\r\ngpt-transcribe\r\n" in multipart, multipart.take(400))
+        assertTrue("name=\"languages[]\"\r\n\r\ntr\r\n" in multipart)
+        assertTrue("name=\"languages[]\"\r\n\r\nen\r\n" in multipart)
+        assertTrue("name=\"language\"" !in multipart && "name=\"temperature\"" !in multipart)
         assertTrue("filename=\"speech.wav\"" in multipart && "RIFF" in multipart)
-        assertTrue(http.calls[0].contentType.startsWith("multipart/form-data; boundary="))
 
+        // gpt-6-luna: reasoning_effort=none, temperature yok
         val chat = Json.parse(String(http.calls[1].body))
-        assertEquals("gpt-4o-mini", chat.path("model"))
-        assertEquals("json_object", chat.path("response_format", "type"))
+        assertEquals("gpt-6-luna", chat.path("model"))
+        assertEquals("none", chat.path("reasoning_effort"))
+        assertNull(chat.path("temperature"))
         assertEquals("Merhaba", chat.path("messages", 1, "content"))
 
+        // gpt-audio-1.5: Chat Completions + modalities audio, wav
         val speech = Json.parse(String(http.calls[2].body))
-        assertEquals("Hello", speech.path("input"))
-        assertTrue((speech.path("instructions") as String).contains("English"))
-        assertEquals(listOf<Byte>(1, 2, 3), played!!.bytes.toList())
+        assertEquals("gpt-audio-1.5", speech.path("model"))
+        assertEquals(listOf("text", "audio"), speech.path("modalities"))
+        assertEquals("wav", speech.path("audio", "format"))
+        assertEquals("Hello", speech.path("messages", 1, "content"))
+        assertTrue((speech.path("messages", 0, "content") as String).contains("EXACTLY"))
+        assertEquals(wav.toList(), played!!.bytes.toList())
+        assertEquals("audio/wav", played!!.mimeType)
+    }
+
+    @Test
+    fun legacyCompatibleServicesKeepClassicRequests() = runBlocking<Unit> {
+        // Groq / eski OpenAI modelleri: language + temperature, /audio/speech
+        val http = RecordingHttp(ArrayDeque(listOf(
+            ok("""{"text":"Merhaba"}"""),
+            ok("""{"choices":[{"message":{"content":"{\"src\":\"tr\",\"text\":\"Hello\"}"}}]}"""),
+            HttpResponse(200, byteArrayOf(1, 2, 3)),
+        )))
+        val cfg = { OpenAiConfig("k", baseUrl = "https://api.groq.com/openai/v1", sttModel = "whisper-large-v3-turbo",
+            translateModel = "llama-3.3-70b-versatile", ttsModel = "tts-1") }
+        var played: SynthesizedAudio? = null
+        val pipeline = TranslationPipeline(
+            OpenAiSpeechToText(cfg, http), OpenAiTranslator(cfg, http), OpenAiTextToSpeech(cfg, http),
+            AudioOutput { a, _ -> played = a },
+        )
+        pipeline.process(clip, Speaker.A, PipelineConfig(pair)) {}
+        val multipart = String(http.calls[0].body, Charsets.ISO_8859_1)
+        assertTrue("name=\"language\"\r\n\r\ntr\r\n" in multipart)
+        assertTrue("name=\"temperature\"" in multipart && "languages[]" !in multipart)
+        assertEquals(0.3, Json.parse(String(http.calls[1].body)).path("temperature"))
+        assertEquals("https://api.groq.com/openai/v1/audio/speech", http.calls[2].url)
+        assertEquals("audio/mpeg", played!!.mimeType)
+    }
+
+    @Test
+    fun sttRetriesMinimalOn400AndParsesLanguageObjects() = runBlocking<Unit> {
+        val http = RecordingHttp(ArrayDeque(listOf(
+            HttpResponse(400, """{"error":{"message":"Unknown parameter: 'languages[]'"}}""".toByteArray()),
+            ok("""{"text":"Hello","languages":[{"language":"en","probability":0.98}]}"""),
+        )))
+        val t = OpenAiSpeechToText({ OpenAiConfig("k") }, http).transcribe(clip, null, "konu", listOf(tr, en))
+        assertEquals("Hello", t.text); assertEquals(en, t.language)
+        val retry = String(http.calls[1].body, Charsets.ISO_8859_1)
+        assertTrue("languages[]" !in retry && "prompt" !in retry && "gpt-transcribe" in retry)
+    }
+
+    @Test
+    fun pipelinePassesPairAsSttCandidates() = runBlocking<Unit> {
+        val stt = FakeStt("Hi")
+        TranslationPipeline(stt, FakeTranslator(en), null, null).process(clip, null, PipelineConfig(pair)) {}
+        assertEquals(listOf(tr, en), stt.lastCandidates)
+    }
+
+    @Test
+    fun translatorRemembersModelsThatNeedMinimalRequests() = runBlocking<Unit> {
+        val http = RecordingHttp(ArrayDeque(listOf(
+            HttpResponse(400, """{"error":{"message":"response_format not supported"}}""".toByteArray()),
+            ok("""{"choices":[{"message":{"content":"Hello"}}]}"""),
+            ok("""{"choices":[{"message":{"content":"Bye"}}]}"""),
+        )))
+        val translator = OpenAiTranslator({ OpenAiConfig("k") }, http)
+        translator.translate(TranslationRequest("Merhaba", tr, pair))
+        assertEquals("Bye", translator.translate(TranslationRequest("Hoşça kal", tr, pair)).text)
+        assertEquals(3, http.calls.size, "ikinci çeviride 400 tekrar denenmemeli")
+        assertNull(Json.parse(String(http.calls[2].body)).path("response_format"))
     }
 
     @Test

@@ -19,7 +19,13 @@ interface SpeechToText {
      * @param hint Konuşulan dil biliniyorsa doğruluğu artırmak için verilir.
      * @param prompt Önceki cümleler / konu: özel isim ve terimlerin doğru yazılmasına yardım eder.
      */
-    suspend fun transcribe(clip: AudioClip, hint: Language?, prompt: String? = null): Transcript
+    suspend fun transcribe(
+        clip: AudioClip,
+        hint: Language?,
+        prompt: String? = null,
+        /** Konuşulması muhtemel diller (konuşma çifti); destekleyen modellere ipucu olarak verilir. */
+        candidates: List<Language> = emptyList(),
+    ): Transcript
 }
 
 data class TranslationRequest(

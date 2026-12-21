@@ -68,7 +68,7 @@ class TranslationPipeline(
             translateMutex.withLock {
                 onEvent(PipelineEvent.Transcribing(speaker))
                 val hint = speaker?.let { config.pair.languageOf(it) }
-                val transcript = stt.transcribe(clip, hint, sttPrompt(hint, config))
+                val transcript = stt.transcribe(clip, hint, sttPrompt(hint, config), listOf(config.pair.a, config.pair.b))
                 val text = transcript.text.trim()
                 if (text.isEmpty() || isNoise(text)) {
                     onEvent(PipelineEvent.Discarded(text))

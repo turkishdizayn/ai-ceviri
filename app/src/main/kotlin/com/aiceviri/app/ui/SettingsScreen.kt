@@ -94,6 +94,11 @@ fun SettingsScreen(
                 style = MaterialTheme.typography.bodySmall,
             )
             ModelField("Ses (voice)", settings.ttsVoice) { v -> onChange { it.copy(ttsVoice = v) } }
+            Text(
+                "OpenAI sesleri: alloy, ash, ballad, coral, echo, sage, shimmer, verse, marin, cedar. " +
+                    "Kapanan OpenAI modelleri uygulama açılışında otomatik olarak güncel karşılıklarına taşınır.",
+                style = MaterialTheme.typography.bodySmall,
+            )
 
             Section("Çeviri üslubu")
             Tone.entries.forEach { tone ->

@@ -25,13 +25,13 @@ Uygulama hiçbir üreticiye özel protokol (özel BLE servisi, lisans/eşleme ko
 ## 3. Çeviri hattı
 
 1. **VAD / cümle bölme** (`core/audio/UtteranceSegmenter`): enerji tabanlı, adaptif gürültü tabanı; 700 ms sessizlikte cümleyi kapatır, en fazla 15 sn. Sabit uğultu birkaç saniyede bastırılır.
-2. **Konuşma → metin**: `gpt-4o-transcribe` (dil biliniyorsa `language` ipucu gönderilir).
+2. **Konuşma → metin**: `gpt-transcribe` (konuşma çiftinin iki dili `languages[]` ipucu olarak gönderilir).
 3. **Çeviri**: LLM; sistem talimatı `core/pipeline/TranslationPrompt`:
    - anlam/niyet aktarımı, deyim karşılıkları, üslup (doğal/resmi/samimi), alan terminolojisi,
    - STT hatalarını ve dolgu kelimeleri (ııı, şey) temizleme,
    - son 6 tur bağlam olarak verilir (zamir, cinsiyet, konu tutarlılığı),
    - konuşan bilinmiyorsa iki dilden hangisi olduğunu **model tespit eder** ve JSON döner.
-4. **Metin → ses**: `gpt-4o-mini-tts`, dil ve üslup talimatıyla doğal tonlama.
+4. **Metin → ses**: `gpt-audio-1.5` (Chat Completions, sesli çıktı) — hata olursa otomatik olarak telefonun kendi sesi.
 5. **Yönlendirme**: çeviri konuşanın *karşısındaki* kişiye çalınır (kulaklık veya hoparlör). Hoparlörden çalarken mikrofon susturulur (yankı döngüsü olmaz).
 
 Tüm servisler arayüz arkasındadır (`SpeechToText`, `Translator`, `TextToSpeech`); Google, Azure, DeepL, yerel model vb. eklemek uygulamanın geri kalanını değiştirmez.
@@ -59,3 +59,13 @@ Cümle sonu → çeviri sesi başlangıcı: ~1,5–3 sn (STT ~0,5–1 sn, çevir
 ## 6. Maliyet tahmini (yaklaşık)
 
 Dakika başına konuşma: STT + kısa LLM çağrıları + TTS ≈ birkaç Türk lirası seviyesinde (servis fiyatlarına göre değişir). İş modelinde dakika paketi veya aylık abonelik önerilir.
+
+## 7. OpenAI model takvimi (Aralık 2026)
+
+| Kapanış | Eski model | Uygulamadaki yeni karşılık |
+|---|---|---|
+| 6 Ocak 2027 | `gpt-4o-mini-tts`, `tts-1`, `tts-1-hd` | `gpt-audio-1.5` (Chat Completions, sesli çıktı) |
+| 14 Ocak 2027 | `gpt-4o-mini`, `gpt-4o`, `gpt-4.1(-mini)` | `gpt-6-luna` (`reasoning_effort: none`) |
+| 26 Şubat 2027 | `whisper-1`, `gpt-4o-transcribe`, `gpt-4o-mini-transcribe` | `gpt-transcribe` (`languages[]` ipucu) |
+
+`core/openai/ModelCatalog.kt` bu takvimi tutar; uygulama açılışta OpenAI adresi kullanılıyorsa kayıtlı ayarları otomatik taşır. Diğer servislere (Groq, kendi sunucunuz) dokunulmaz. Bulut seslendirmesi başarısız olursa çeviri telefonun sesiyle okunur.

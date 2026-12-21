@@ -28,11 +28,11 @@ Mikrofon (telefon / kulaklık SCO)
    ▼
 UtteranceSegmenter (VAD, adaptif gürültü eşiği)  ──►  cümle (WAV)
    ▼
-SpeechToText  (gpt-4o-transcribe)         → metin
+SpeechToText  (gpt-transcribe)            → metin
    ▼
 Translator    (LLM + bağlam + üslup)      → {"src","text"}  ← dil algılama da burada
    ▼
-TextToSpeech  (gpt-4o-mini-tts)           → mp3
+TextToSpeech  (gpt-audio-1.5 / telefon)   → ses
    ▼
 SpeechPlayer  → dinleyiciye göre kulaklık veya hoparlör
 ```

@@ -5,6 +5,7 @@ import com.aiceviri.core.model.Language
 import com.aiceviri.core.model.LanguagePair
 import com.aiceviri.core.model.Languages
 import com.aiceviri.core.model.Tone
+import com.aiceviri.core.openai.ModelCatalog
 import com.aiceviri.core.openai.OpenAiConfig
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -13,10 +14,10 @@ import kotlinx.coroutines.flow.asStateFlow
 data class AppSettings(
     val apiKey: String = "",
     val baseUrl: String = OpenAiConfig.DEFAULT_BASE_URL,
-    val sttModel: String = "gpt-4o-transcribe",
-    val translateModel: String = "gpt-4o-mini",
-    val ttsModel: String = "gpt-4o-mini-tts",
-    val ttsVoice: String = "alloy",
+    val sttModel: String = ModelCatalog.STT,
+    val translateModel: String = ModelCatalog.TRANSLATE,
+    val ttsModel: String = ModelCatalog.TTS,
+    val ttsVoice: String = ModelCatalog.TTS_VOICE,
     val languageA: Language = Languages.TURKISH,
     val languageB: Language = Languages.ENGLISH,
     val tone: Tone = Tone.NATURAL,
@@ -37,10 +38,10 @@ data class AppSettings(
     fun toOpenAiConfig() = OpenAiConfig(
         apiKey = apiKey,
         baseUrl = baseUrl.ifBlank { OpenAiConfig.DEFAULT_BASE_URL },
-        sttModel = sttModel.ifBlank { "gpt-4o-transcribe" },
-        translateModel = translateModel.ifBlank { "gpt-4o-mini" },
-        ttsModel = ttsModel.ifBlank { "gpt-4o-mini-tts" },
-        ttsVoice = ttsVoice.ifBlank { "alloy" },
+        sttModel = sttModel.ifBlank { ModelCatalog.STT },
+        translateModel = translateModel.ifBlank { ModelCatalog.TRANSLATE },
+        ttsModel = ttsModel.ifBlank { ModelCatalog.TTS },
+        ttsVoice = ttsVoice.ifBlank { ModelCatalog.TTS_VOICE },
     )
 }
 
@@ -49,10 +50,10 @@ enum class ServicePreset(val title: String, val apply: (AppSettings) -> AppSetti
     OPENAI("OpenAI (en doğal ses, ücretli)", {
         it.copy(
             baseUrl = OpenAiConfig.DEFAULT_BASE_URL,
-            sttModel = "gpt-4o-transcribe",
-            translateModel = "gpt-4o-mini",
-            ttsModel = "gpt-4o-mini-tts",
-            ttsVoice = "alloy",
+            sttModel = ModelCatalog.STT,
+            translateModel = ModelCatalog.TRANSLATE,
+            ttsModel = ModelCatalog.TTS,
+            ttsVoice = ModelCatalog.TTS_VOICE,
             speakTranslations = true,
         )
     }),
@@ -77,7 +78,20 @@ enum class ServicePreset(val title: String, val apply: (AppSettings) -> AppSetti
  */
 class SettingsRepository(context: Context) {
     private val prefs = context.getSharedPreferences("ai_ceviri_settings", Context.MODE_PRIVATE)
-    private val state = MutableStateFlow(load())
+    private val state = MutableStateFlow(migrate(load()))
+
+    /**
+     * Kapanan OpenAI modellerini güncel karşılıklarına taşır (6 Ocak / 14 Ocak /
+     * 26 Şubat 2027 kapanışları). Taşıma olduysa kalıcı olarak kaydedilir.
+     */
+    private fun migrate(s: AppSettings): AppSettings {
+        val before = ModelCatalog.Models(s.sttModel, s.translateModel, s.ttsModel, s.ttsVoice)
+        val after = ModelCatalog.upgrade(s.baseUrl, before)
+        if (after === before) return s
+        val migrated = s.copy(sttModel = after.stt, translateModel = after.translate, ttsModel = after.tts, ttsVoice = after.voice)
+        save(migrated)
+        return migrated
+    }
 
     val settings: StateFlow<AppSettings> = state.asStateFlow()
     val current: AppSettings get() = state.value

@@ -84,12 +84,31 @@ class DeviceTextToSpeech(private val context: Context) : TextToSpeech {
     }
 }
 
-/** Ayara göre bulut seslendirmesi ile telefon seslendirmesi arasında seçim yapar. */
+/**
+ * Ayara göre bulut seslendirmesi ile telefon seslendirmesi arasında seçim yapar.
+ * Bulut seslendirmesi başarısız olursa (model kapanmış, kota, ağ) çeviri sessiz
+ * kalmasın diye telefonun sesiyle okunur ve [onFallback] ile bildirilir.
+ */
 class SwitchingTextToSpeech(
     private val useDevice: () -> Boolean,
     private val cloud: TextToSpeech,
     private val device: TextToSpeech,
+    private val onFallback: (Throwable) -> Unit = {},
 ) : TextToSpeech {
-    override suspend fun synthesize(text: String, language: Language, tone: Tone): SynthesizedAudio =
-        if (useDevice()) device.synthesize(text, language, tone) else cloud.synthesize(text, language, tone)
+    override suspend fun synthesize(text: String, language: Language, tone: Tone): SynthesizedAudio {
+        if (useDevice()) return device.synthesize(text, language, tone)
+        return try {
+            cloud.synthesize(text, language, tone)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val audio = try {
+                device.synthesize(text, language, tone)
+            } catch (deviceError: Exception) {
+                throw e
+            }
+            onFallback(e)
+            audio
+        }
+    }
 }
