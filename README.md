@@ -39,6 +39,7 @@ SpeechPlayer  → dinleyiciye göre kulaklık veya hoparlör
 
 - `core/` — saf Kotlin, Android'e bağımlı değil: dil listesi, VAD, WAV, çeviri talimatları, hat (pipeline), OpenAI uyumlu servis istemcileri. **Birim testleri burada.**
 - `app/` — Android (Jetpack Compose): kulaklık algılama ve ses yönlendirme, mikrofon, oynatıcı, kulaklık tuşu, ekranlar.
+- `server/` — Kotlin/Ktor sunucu: API anahtarını saklar, hesap, kota, premium kod ve satıcı raporu. Kurulum: [docs/SUNUCU.md](docs/SUNUCU.md)
 
 Ayrıntılar ve yol haritası: [docs/MIMARI.md](docs/MIMARI.md)
 

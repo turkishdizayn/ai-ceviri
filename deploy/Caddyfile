@@ -1,0 +1,8 @@
+# HTTPS sertifikası otomatik alınır ve yenilenir.
+{$DOMAIN} {
+    encode gzip
+    request_body {
+        max_size 25MB
+    }
+    reverse_proxy server:8080
+}

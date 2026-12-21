@@ -15,4 +15,8 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "ai-ceviri"
-include(":core", ":app")
+include(":core", ":server")
+// Sunucu imajı derlenirken (Docker) Android SDK yoktur; uygulama modülü atlanır.
+if (System.getenv("SERVER_ONLY") != "1") {
+    include(":app")
+}

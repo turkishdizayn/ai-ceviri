@@ -30,6 +30,9 @@ jobs:
       - name: Çekirdek birim testleri
         run: ./gradlew :core:test --stacktrace
 
+      - name: Sunucu testleri (API + veritabanı)
+        run: ./gradlew :server:test :server:installDist --stacktrace
+
       - name: Android derleme (debug APK) + lint
         run: ./gradlew :app:assembleDebug :app:lintDebug --stacktrace
 
@@ -40,6 +43,7 @@ jobs:
           name: test-raporlari
           path: |
             core/build/reports/tests/
+            server/build/reports/tests/
             app/build/reports/lint-results-debug.html
           if-no-files-found: ignore
 
@@ -63,3 +67,18 @@ jobs:
             --title "AI Çeviri — derleme ${{ github.run_number }}" \
             --notes "Otomatik derleme. Commit: ${{ github.sha }}" \
             --latest
+
+  server-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - name: Sunucu Docker imajı derlenebiliyor mu
+        run: docker build -f server/Dockerfile -t ai-ceviri-server .
+      - name: Ayarsız başlatınca anlaşılır hata veriyor mu
+        run: |
+          set +e
+          docker run --rm ai-ceviri-server > out.txt 2>&1
+          code=$?
+          cat out.txt
+          test $code -ne 0 && grep -q "UPSTREAM_API_KEY" out.txt
