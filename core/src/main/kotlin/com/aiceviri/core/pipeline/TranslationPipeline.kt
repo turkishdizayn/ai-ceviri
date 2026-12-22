@@ -18,6 +18,8 @@ sealed interface PipelineEvent {
     data class Transcribing(val speaker: Speaker?) : PipelineEvent
     data class Transcribed(val speaker: Speaker?, val text: String) : PipelineEvent
     data class Translated(val turn: Turn) : PipelineEvent
+    /** Çeviri hazır, sesi hâlâ hazırlanıyor (bulut seslendirmesi bekleniyor). */
+    data class PreparingSpeech(val turn: Turn) : PipelineEvent
     data class Speaking(val turn: Turn) : PipelineEvent
     data object Idle : PipelineEvent
     /** Ses metne çevrildi ama boş/gürültü çıktı; çeviri yapılmadı. */
@@ -54,9 +56,26 @@ class TranslationPipeline(
     private val output: AudioOutput?,
     val history: ConversationHistory = ConversationHistory(),
     private val clock: () -> Long = System::currentTimeMillis,
+    /**
+     * Ses çalınmadan hemen önce beklenir. Uygulama bunu, kullanıcı bas-konuş ile
+     * konuşurken sesi bekletmek için kullanır (sözleri ses bastırmasın / kaybolmasın).
+     */
+    private val speechGate: suspend () -> Unit = {},
 ) {
     private val translateMutex = Mutex()
     private val speakMutex = Mutex()
+
+    /** [cancelPendingSpeech] her çağrıldığında artar; eski kuşaktan kalan sesler çalınmaz. */
+    @Volatile
+    private var speechEpoch = 0
+
+    /**
+     * Hazırlanmakta ya da sırada bekleyen tüm sesleri iptal eder ("Yeni", ekrandan çıkış).
+     * O an çalan sesi durdurmak çağıranın işidir (AudioOutput).
+     */
+    fun cancelPendingSpeech() {
+        speechEpoch++
+    }
 
     suspend fun process(
         clip: AudioClip,
@@ -105,12 +124,22 @@ class TranslationPipeline(
     /** Bir çeviriyi (yeniden) seslendirir. "Tekrar oku" butonu da bunu kullanır. */
     suspend fun speak(turn: Turn, config: PipelineConfig, onEvent: (PipelineEvent) -> Unit, force: Boolean = false) {
         if ((!config.speak && !force) || tts == null || output == null) return
+        val epoch = speechEpoch
         guarded(onEvent) {
             coroutineScope {
                 // Seslendirmeyi hemen başlat; önceki çeviri okunurken hazır olsun
                 val audio = async { tts.synthesize(turn.translated, turn.target, config.tone) }
                 speakMutex.withLock {
+                    if (epoch != speechEpoch) {
+                        audio.cancel()
+                        return@withLock
+                    }
+                    // Sıra bu cümlede ama ses henüz gelmedi: ekranda "ses hazırlanıyor" görünsün
+                    if (!audio.isCompleted) onEvent(PipelineEvent.PreparingSpeech(turn))
                     val ready = audio.await()
+                    speechGate()
+                    // Beklerken "Yeni"ye basıldı ya da ekrandan çıkıldıysa bu ses artık çalınmaz.
+                    if (epoch != speechEpoch) return@withLock
                     onEvent(PipelineEvent.Speaking(turn))
                     // Çeviri, konuşanın KARŞISINDAKİ kişiye çalınır.
                     val listener = if (turn.speaker == Speaker.A) Speaker.B else Speaker.A

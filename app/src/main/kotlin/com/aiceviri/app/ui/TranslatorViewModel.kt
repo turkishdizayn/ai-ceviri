@@ -11,7 +11,7 @@ import com.aiceviri.app.audio.HeadsetButton
 import com.aiceviri.app.audio.HeadsetInfo
 import com.aiceviri.app.audio.MicRecorder
 import com.aiceviri.app.audio.SpeechPlayer
-import com.aiceviri.app.audio.SwitchingTextToSpeech
+import com.aiceviri.core.pipeline.SwitchingTextToSpeech
 import com.aiceviri.app.data.AppSettings
 import com.aiceviri.app.data.ConversationStore
 import com.aiceviri.app.photo.PhotoTextRecognizer
@@ -49,6 +49,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.util.UUID
 
@@ -75,6 +76,7 @@ enum class Status(val label: String) {
     LISTENING("Dinliyor…"),
     TRANSCRIBING("Anlaşılıyor…"),
     TRANSLATING("Çevriliyor…"),
+    PREPARING_VOICE("Ses hazırlanıyor…"),
     SPEAKING("Okunuyor…"),
 }
 
@@ -114,7 +116,7 @@ data class UiState(
         get() = when {
             evo?.mood == EvoMood.WORRIED -> EvoMood.WORRIED
             status == Status.LISTENING -> EvoMood.LISTENING
-            status == Status.TRANSCRIBING || status == Status.TRANSLATING -> EvoMood.THINKING
+            status == Status.TRANSCRIBING || status == Status.TRANSLATING || status == Status.PREPARING_VOICE -> EvoMood.THINKING
             status == Status.SPEAKING -> EvoMood.SPEAKING
             else -> EvoMood.IDLE
         }
@@ -161,7 +163,30 @@ class TranslatorViewModel(application: Application) : AndroidViewModel(applicati
             },
         ),
         output = player,
+        // Biri bas-konuş ile konuşurken çeviri sesi beklesin: üst üste binmesin, sözler kaybolmasın.
+        speechGate = { _state.first { !(it.listening && it.activeSpeaker != null) } },
     )
+
+    /** Çeviri/okuma işleri: "Yeni"ye basınca ya da ekrandan çıkınca hepsi iptal edilir. */
+    private val workJobs = mutableSetOf<Job>()
+
+    private fun launchWork(block: suspend () -> Unit): Job {
+        val job = viewModelScope.launch { block() }
+        workJobs += job
+        job.invokeOnCompletion { workJobs -= job }
+        return job
+    }
+
+    /** Süren çeviri ve okumaları durdurur; sıradaki ve hazırlanan sesler sonradan çalmaz. */
+    private fun cancelWork() {
+        pipeline.cancelPendingSpeech()
+        workJobs.toList().forEach { it.cancel() }
+        workJobs.clear()
+        player.stop()
+        _state.update {
+            it.copy(status = if (it.listening) Status.LISTENING else Status.IDLE, pendingText = null)
+        }
+    }
 
     private val headsetButton = HeadsetButton(application) { onHeadsetButton() }
 
@@ -186,6 +211,7 @@ class TranslatorViewModel(application: Application) : AndroidViewModel(applicati
 
     fun open(mode: Mode) {
         stopListening()
+        cancelWork()
         startSession(mode.name)
         _state.update { it.copy(screen = Screen.CONVERSATION, mode = mode, error = null, evo = null) }
         headsetButton.setActive(true)
@@ -194,6 +220,7 @@ class TranslatorViewModel(application: Application) : AndroidViewModel(applicati
 
     fun openPhoto() {
         stopListening()
+        cancelWork()
         startSession("PHOTO")
         _state.update { it.copy(screen = Screen.PHOTO, photo = PhotoState(), error = null, evo = null) }
     }
@@ -222,7 +249,7 @@ class TranslatorViewModel(application: Application) : AndroidViewModel(applicati
 
     fun back() {
         stopListening()
-        player.stop()
+        cancelWork()
         headsetButton.setActive(false)
         val target = if (_state.value.screen == Screen.RECORD_DETAIL) Screen.RECORDS else Screen.HOME
         _state.update { it.copy(screen = target, error = null, evo = null) }
@@ -328,6 +355,7 @@ class TranslatorViewModel(application: Application) : AndroidViewModel(applicati
 
     /** Ekranı temizler ve yeni bir kayıt başlatır (eski konuşma Kayıtlar'da kalır). */
     fun clearConversation() {
+        cancelWork()
         startSession(sessionMode)
     }
 
@@ -354,6 +382,9 @@ class TranslatorViewModel(application: Application) : AndroidViewModel(applicati
         if (s.listening && s.activeSpeaker == speaker) {
             finishUtterance()
         } else {
+            // Okunan çevirinin üstüne konuşmak isteyen kişi önceliklidir: sesi kes, hemen dinle.
+            // Sıradaki sesler konuşma bitene kadar bekler (speechGate).
+            player.stop()
             startListening(speaker, singleUtterance = true)
         }
     }
@@ -375,8 +406,11 @@ class TranslatorViewModel(application: Application) : AndroidViewModel(applicati
             return
         }
         val previous = captureJob
-        // 600 ms sessizlik = cümle sonu (hız ile cümleyi bölmeme arasında denge)
-        val seg = UtteranceSegmenter(recorder.sampleRate, silenceMs = 600, preRollMs = 300)
+        // Sürekli dinlemede 600 ms sessizlik = cümle sonu (hız ile cümleyi bölmeme arasında denge).
+        // Bas-konuş'ta (Yüz Yüze) kişi düşünürken duraklayabilir: cümleyi asıl "Bitir" bitirir,
+        // unutulursa 2 sn sessizlikten sonra kendiliğinden biter.
+        val silenceMs = if (singleUtterance) PTT_SILENCE_MS else 600
+        val seg = UtteranceSegmenter(recorder.sampleRate, silenceMs = silenceMs, preRollMs = 300)
         segmenter = seg
         val ptt = if (singleUtterance) ArrayList<ShortArray>() else null
         pttFrames = ptt
@@ -396,7 +430,9 @@ class TranslatorViewModel(application: Application) : AndroidViewModel(applicati
             var warnedSilence = false
             try {
                 recorder.frames(device, usingHeadsetMic).takeWhile { !done }.collect { frame ->
-                    if (isPlayingOnSpeaker()) {
+                    // Bas-konuş'ta kullanıcı bilerek konuşuyor; okuma durduruldu ve yenisi bekletiliyor,
+                    // o yüzden sesi atma (eskiden burada sözler kayboluyordu).
+                    if (!singleUtterance && isPlayingOnSpeaker()) {
                         // Hoparlörden okunan çeviriyi tekrar duyup çevirmesin
                         seg.reset()
                         _state.update { it.copy(level = 0f) }
@@ -484,14 +520,14 @@ class TranslatorViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     private fun handleClip(clip: AudioClip, speaker: Speaker?) {
-        viewModelScope.launch {
+        launchWork {
             pipeline.process(clip, speaker, pipelineConfig(), ::onEvent)
         }
     }
 
     fun sendText(text: String) {
         val speaker = if (_state.value.mode == Mode.FACE_TO_FACE) Speaker.A else null
-        viewModelScope.launch {
+        launchWork {
             _state.update { it.copy(status = Status.TRANSLATING, pendingText = text) }
             pipeline.processText(text, speaker, pipelineConfig(), ::onEvent)
         }
@@ -499,7 +535,7 @@ class TranslatorViewModel(application: Application) : AndroidViewModel(applicati
 
     /** Bir çeviriyi tekrar seslendir (konuşmada, fotoğrafta veya kayıtlarda). */
     fun replay(turn: Turn) {
-        viewModelScope.launch {
+        launchWork {
             player.stop()
             pipeline.speak(turn, pipelineConfig(), ::onEvent, force = true)
             onEvent(PipelineEvent.Idle)
@@ -677,6 +713,9 @@ class TranslatorViewModel(application: Application) : AndroidViewModel(applicati
                 saveSession()
                 if (settingsRepo.current.useServer) refreshAccount()
             }
+            is PipelineEvent.PreparingSpeech -> _state.update {
+                it.copy(status = if (it.listening) Status.LISTENING else Status.PREPARING_VOICE)
+            }
             is PipelineEvent.Speaking -> _state.update { it.copy(status = Status.SPEAKING) }
             is PipelineEvent.Discarded -> _state.update { it.copy(evo = EvoScript.notUnderstood()) }
             is PipelineEvent.Idle -> _state.update {
@@ -720,6 +759,7 @@ class TranslatorViewModel(application: Application) : AndroidViewModel(applicati
 
     override fun onCleared() {
         stopListening()
+        cancelWork()
         headsetButton.release()
         deviceTts.release()
         super.onCleared()
@@ -728,6 +768,7 @@ class TranslatorViewModel(application: Application) : AndroidViewModel(applicati
     private companion object {
         const val MIN_PTT_FRAMES = 25   // 0,5 sn
         const val MAX_PTT_FRAMES = 1500 // 30 sn
+        const val PTT_SILENCE_MS = 2_000
         fun newSessionId(): String = UUID.randomUUID().toString().take(12)
     }
 }

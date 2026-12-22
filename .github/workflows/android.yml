@@ -34,8 +34,37 @@ jobs:
       - name: Sunucu testleri (API + veritabanı)
         run: ./gradlew :server:test :server:installDist --stacktrace
 
-      - name: Android derleme (debug APK) + lint
-        run: ./gradlew :app:assembleDebug :app:lintDebug --stacktrace
+      # Kalıcı imza anahtarı GitHub gizli değişkenlerinde durur (depoda değil).
+      - name: İmza anahtarını hazırla
+        env:
+          KEYSTORE_B64: ${{ secrets.TERCUMO_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/tercumo.jks"
+            echo "TERCUMO_KEYSTORE=$RUNNER_TEMP/tercumo.jks" >> "$GITHUB_ENV"
+            echo "Kalıcı imza anahtarı bulundu."
+          else
+            echo "::warning::TERCUMO_KEYSTORE_B64 gizli değişkeni yok: APK geçici debug anahtarıyla imzalanacak (üzerine kurulum her derlemede hata verebilir)."
+          fi
+
+      - name: Android derleme (debug APK + emülatör testleri) + lint
+        env:
+          TERCUMO_KEYSTORE_PASSWORD: ${{ secrets.TERCUMO_KEYSTORE_PASSWORD }}
+        run: ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest :app:lintDebug --stacktrace
+
+      - name: İmza kontrolü (her sürüm aynı anahtarla mı?)
+        run: |
+          APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          "$APKSIGNER" verify --print-certs app/build/outputs/apk/debug/app-debug.apk | tee signer.txt
+          ACTUAL=$(grep -m1 "certificate SHA-256 digest" signer.txt | awk '{print $NF}')
+          EXPECTED=$(tr -d ':\n' < signing/tercumo-cert-sha256.txt | tr 'A-F' 'a-f')
+          echo "İmza: $ACTUAL"
+          if [ -n "$TERCUMO_KEYSTORE" ]; then
+            if [ "$ACTUAL" != "$EXPECTED" ]; then
+              echo "::error::APK beklenen Tercumo anahtarıyla imzalanmamış ($ACTUAL)"; exit 1
+            fi
+            echo "✅ APK kalıcı Tercumo anahtarıyla imzalı."
+          fi
 
       - name: Test raporları
         if: always()
@@ -52,20 +81,67 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ai-ceviri-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          path: app/build/outputs/apk/debug/app-debug.apk
 
-      # main'e her push'ta APK bir GitHub Release'e eklenir.
-      # Sabit indirme linki: https://github.com/<repo>/releases/latest/download/ai-ceviri.apk
+  # Gerçek Android (emülatör) üzerinde: uygulama açılıyor mu, ses çalıyor/duruyor mu,
+  # telefon seslendirmesi takılmadan cevap veriyor mu.
+  emulator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: KVM'yi aç (hızlı emülatör)
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Emülatör testleri (Android 14)
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          script: ./gradlew :app:connectedDebugAndroidTest --stacktrace
+
+      - name: Emülatör test raporu
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: emulator-test-raporu
+          path: app/build/reports/androidTests/
+          if-no-files-found: ignore
+
+  # main'e her push'ta, testler geçtiyse APK bir GitHub Release'e eklenir.
+  # Sabit indirme linki: https://github.com/<repo>/releases/latest/download/ai-ceviri.apk
+  release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [build, emulator]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ai-ceviri-debug-apk
       - name: İndirme linki için Release oluştur
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cp app/build/outputs/apk/debug/app-debug.apk ai-ceviri.apk
+          cp app-debug.apk ai-ceviri.apk
           TAG="build-${{ github.run_number }}"
           gh release create "$TAG" ai-ceviri.apk \
+            --repo "${{ github.repository }}" \
             --target "${{ github.sha }}" \
-            --title "AI Çeviri — derleme ${{ github.run_number }}" \
+            --title "Tercumo — derleme ${{ github.run_number }}" \
             --notes "Otomatik derleme. Commit: ${{ github.sha }}" \
             --latest
 

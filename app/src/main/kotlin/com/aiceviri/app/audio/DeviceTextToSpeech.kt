@@ -10,6 +10,7 @@ import com.aiceviri.core.pipeline.TextToSpeech
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.Locale
 import java.util.UUID
@@ -48,7 +49,12 @@ class DeviceTextToSpeech(private val context: Context) : TextToSpeech {
     }
 
     override suspend fun synthesize(text: String, language: Language, tone: Tone): SynthesizedAudio {
-        if (!ready.await()) throw IllegalStateException("Telefonun seslendirme motoru başlatılamadı.")
+        // Motor hiç cevap vermezse (yüklü değil / görünmüyor) sonsuza dek beklemeyelim.
+        val started = withTimeoutOrNull(ENGINE_START_TIMEOUT_MS) { ready.await() }
+            ?: throw IllegalStateException(
+                "Telefonun seslendirme motoru yanıt vermedi. Ayarlar > Metin okuma çıkışı'ndan bir motor (ör. Google) seçin."
+            )
+        if (!started) throw IllegalStateException("Telefonun seslendirme motoru başlatılamadı.")
         val result = tts.setLanguage(Locale.forLanguageTag(language.locale))
         if (result == AndroidTts.LANG_MISSING_DATA || result == AndroidTts.LANG_NOT_SUPPORTED) {
             throw IllegalStateException(
@@ -68,7 +74,12 @@ class DeviceTextToSpeech(private val context: Context) : TextToSpeech {
             pending.remove(id)
             throw IllegalStateException("Seslendirme başlatılamadı.")
         }
-        val ok = done.await()
+        val ok = withTimeoutOrNull(SYNTH_TIMEOUT_MS + 60L * text.length) { done.await() }
+        if (ok == null) {
+            pending.remove(id)
+            file.delete()
+            throw IllegalStateException("Telefonun seslendirmesi zaman aşımına uğradı.")
+        }
         return withContext(Dispatchers.IO) {
             try {
                 if (!ok || !file.exists()) throw IllegalStateException("Seslendirme başarısız oldu.")
@@ -82,33 +93,9 @@ class DeviceTextToSpeech(private val context: Context) : TextToSpeech {
     fun release() {
         tts.shutdown()
     }
-}
 
-/**
- * Ayara göre bulut seslendirmesi ile telefon seslendirmesi arasında seçim yapar.
- * Bulut seslendirmesi başarısız olursa (model kapanmış, kota, ağ) çeviri sessiz
- * kalmasın diye telefonun sesiyle okunur ve [onFallback] ile bildirilir.
- */
-class SwitchingTextToSpeech(
-    private val useDevice: () -> Boolean,
-    private val cloud: TextToSpeech,
-    private val device: TextToSpeech,
-    private val onFallback: (Throwable) -> Unit = {},
-) : TextToSpeech {
-    override suspend fun synthesize(text: String, language: Language, tone: Tone): SynthesizedAudio {
-        if (useDevice()) return device.synthesize(text, language, tone)
-        return try {
-            cloud.synthesize(text, language, tone)
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            val audio = try {
-                device.synthesize(text, language, tone)
-            } catch (deviceError: Exception) {
-                throw e
-            }
-            onFallback(e)
-            audio
-        }
+    private companion object {
+        const val ENGINE_START_TIMEOUT_MS = 5_000L
+        const val SYNTH_TIMEOUT_MS = 8_000L
     }
 }

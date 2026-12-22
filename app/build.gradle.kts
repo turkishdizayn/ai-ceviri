@@ -12,16 +12,34 @@ android {
         applicationId = "com.aiceviri.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 10
-        versionName = "0.4.5"
+        versionCode = 11
+        versionName = "0.5.0"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    // Kalıcı imza: CI'da TERCUMO_KEYSTORE (dosya yolu) ve TERCUMO_KEYSTORE_PASSWORD verilirse
+    // her APK aynı anahtarla imzalanır; böylece yeni sürüm eskisinin üzerine kurulabilir.
+    // Anahtar depoda DEĞİL, GitHub Actions gizli değişkenlerinde durur.
+    val tercumoKeystore = System.getenv("TERCUMO_KEYSTORE")?.let { file(it) }?.takeIf { it.exists() }
+    signingConfigs {
+        if (tercumoKeystore != null) {
+            create("tercumo") {
+                storeFile = tercumoKeystore
+                storePassword = System.getenv("TERCUMO_KEYSTORE_PASSWORD")
+                keyAlias = "tercumo"
+                keyPassword = System.getenv("TERCUMO_KEYSTORE_PASSWORD")
+            }
+        }
     }
 
     buildTypes {
+        debug {
+            if (tercumoKeystore != null) signingConfig = signingConfigs.getByName("tercumo")
+        }
         release {
             isMinifyEnabled = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            // İmzalama anahtarı eklenene kadar release derlemesi debug anahtarıyla imzalanır.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName(if (tercumoKeystore != null) "tercumo" else "debug")
         }
     }
 
@@ -64,4 +82,10 @@ dependencies {
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlin.test)
+
+    // Emülatör testleri (CI'da gerçek Android üzerinde)
+    androidTestImplementation(libs.androidx.test.runner)
+    androidTestImplementation(libs.androidx.test.rules)
+    androidTestImplementation(libs.androidx.test.ext.junit)
+    androidTestImplementation(libs.kotlinx.coroutines.android)
 }

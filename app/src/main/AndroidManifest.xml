@@ -18,6 +18,14 @@
         android:name="android.hardware.bluetooth"
         android:required="false" />
 
+    <!-- Android 11+: telefonun seslendirme motorlarını (Google TTS, Samsung TTS…) görebilmek için.
+         Bu olmadan TextToSpeech motoru bulamayıp hiç başlamayabilir. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+    </queries>
+
     <application
         android:name=".AiCeviriApp"
         android:allowBackup="false"
