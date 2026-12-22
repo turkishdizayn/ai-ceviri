@@ -49,14 +49,17 @@ class SpeechPlayer(
         try {
             _playing.value = true
             val device = routeFor(target)
-            try {
+            if (audio.mimeType == "audio/wav") {
+                // WAV'ı doğrudan PCM olarak çal: bazı telefonların MediaPlayer'ı bulut WAV'ını açamıyor (Prepare failed 0x1).
+                try {
+                    playPcm(audio.bytes, device)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    withContext(Dispatchers.Main) { playFile(file, device) }
+                }
+            } else {
                 withContext(Dispatchers.Main) { playFile(file, device) }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                // Bazı telefonların oynatıcısı bulut WAV'ını açamıyor: ham PCM'i doğrudan çal.
-                if (audio.mimeType != "audio/wav") throw e
-                playPcm(audio.bytes, device)
             }
         } finally {
             _playing.value = false

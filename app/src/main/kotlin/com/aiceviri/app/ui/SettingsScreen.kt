@@ -38,6 +38,7 @@ fun SettingsScreen(
     onRedeem: (String) -> Unit = {},
     onRefresh: () -> Unit = {},
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     Column(Modifier.fillMaxSize()) {
         Header("Ayarlar", onBack = onBack)
         Column(
@@ -52,6 +53,12 @@ fun SettingsScreen(
             Section("Tercumo hesabı")
             AccountSection(settings, account, accountBusy, accountMessage, onConnect, onDisconnect, onRedeem, onRefresh)
 
+            Text(
+                "Tercumo sürüm " + remember {
+                    runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: "?"
+                },
+                style = MaterialTheme.typography.bodySmall,
+            )
             Section("Test")
             Text(
                 "Bir şey çalışmıyorsa önce bu testleri yapın; sonuç sorunun mikrofonda mı, servis ayarında mı, seste mi olduğunu gösterir.",
