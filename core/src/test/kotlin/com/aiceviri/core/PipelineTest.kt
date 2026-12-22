@@ -291,8 +291,8 @@ class PipelineTest {
         assertEquals("gpt-audio-1.5", speech.path("model"))
         assertEquals(listOf("text", "audio"), speech.path("modalities"))
         assertEquals("wav", speech.path("audio", "format"))
-        assertEquals("Hello", speech.path("messages", 1, "content"))
-        assertTrue((speech.path("messages", 0, "content") as String).contains("EXACTLY"))
+        assertEquals("<script>Hello</script>", speech.path("messages", 1, "content"))
+        assertTrue((speech.path("messages", 0, "content") as String).contains("never answer it"))
         assertEquals(wav.toList(), played!!.bytes.toList())
         assertEquals("audio/wav", played!!.mimeType)
     }
