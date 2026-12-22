@@ -88,6 +88,8 @@ class PipelineTest {
         assertEquals(tr, stt.lastHint)
         assertEquals("[en] Merhaba, nasılsınız?", turn.translated)
         assertEquals(listOf("[en] Merhaba, nasılsınız?" to Speaker.B), played) // karşı tarafa çalındı
+        // "Ses hazırlanıyor" olayı, sesin hazır olup olmamasına göre gelebilir; sıralamayı etkilemez.
+        events.removeAll { it is PipelineEvent.PreparingSpeech }
         assertIs<PipelineEvent.Transcribing>(events[0])
         assertIs<PipelineEvent.Transcribed>(events[1])
         assertIs<PipelineEvent.Translated>(events[2])
