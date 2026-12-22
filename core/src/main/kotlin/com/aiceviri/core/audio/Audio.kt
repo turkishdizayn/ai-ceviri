@@ -149,7 +149,11 @@ object WavRepair {
     const val RAW_PCM_SAMPLE_RATE = 24_000
 
     fun repair(bytes: ByteArray): ByteArray {
-        if (!isRiff(bytes)) return wrapPcm16(bytes, RAW_PCM_SAMPLE_RATE)
+        if (!isRiff(bytes)) {
+            // "RIFF" ile başlayıp eksik kalan veriye dokunma; yalnızca başlıksız ham PCM'e başlık ekle.
+            val riffTag = bytes.size >= 4 && String(bytes, 0, 4, Charsets.US_ASCII) == "RIFF"
+            return if (riffTag || bytes.isEmpty()) bytes else wrapPcm16(bytes, RAW_PCM_SAMPLE_RATE)
+        }
         val out = bytes.copyOf()
         putInt(out, 4, out.size - 8)
         // Parçaları gez, "data" parçasını bul ve boyutunu dosyanın kalanına eşitle.
