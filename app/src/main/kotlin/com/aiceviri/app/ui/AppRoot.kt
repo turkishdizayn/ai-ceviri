@@ -65,6 +65,7 @@ fun AppRoot(micGranted: Boolean, onRequestPermission: () -> Unit) {
             level = state.level,
             onMicTest = vm::runMicTest,
             onSpeakerTest = vm::runSpeakerTest,
+            onVerifyKey = vm::verifyKey,
             account = state.account,
             accountBusy = state.accountBusy,
             accountMessage = state.accountMessage,

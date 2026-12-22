@@ -12,6 +12,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.aiceviri.app.data.AppSettings
 import com.aiceviri.app.data.ServicePreset
+import com.aiceviri.core.openai.KeyHints
 import com.aiceviri.core.model.Tone
 import com.aiceviri.app.ui.evo.EvoBubble
 import com.aiceviri.core.account.AccountInfo
@@ -28,6 +29,7 @@ fun SettingsScreen(
     level: Float = 0f,
     onMicTest: () -> Unit = {},
     onSpeakerTest: () -> Unit = {},
+    onVerifyKey: () -> Unit = {},
     account: AccountInfo? = null,
     accountBusy: Boolean = false,
     accountMessage: String? = null,
@@ -81,12 +83,27 @@ fun SettingsScreen(
             Section("Yapay zekâ servisi")
             OutlinedTextField(
                 value = settings.apiKey,
-                onValueChange = { v -> onChange { it.copy(apiKey = v.trim()) } },
+                onValueChange = { v ->
+                    val key = v.trim().removeSurrounding("\"")
+                    onChange { cur ->
+                        // Anahtar başka servise aitse (ör. OpenAI anahtarı + Groq adresi) hazır ayarı kendiliğinden seç.
+                        when (KeyHints.mismatch(key, cur.baseUrl)) {
+                            KeyHints.Provider.OPENAI -> ServicePreset.OPENAI.apply(cur)
+                            KeyHints.Provider.GROQ -> ServicePreset.GROQ.apply(cur)
+                            null -> cur
+                        }.copy(apiKey = key)
+                    }
+                },
                 label = { Text("API anahtarı") },
                 visualTransformation = PasswordVisualTransformation(),
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
+            Button(
+                onClick = onVerifyKey,
+                enabled = !testing && settings.apiKey.isNotBlank(),
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("Anahtarı doğrula") }
             OutlinedTextField(
                 value = settings.baseUrl,
                 onValueChange = { v -> onChange { it.copy(baseUrl = v.trim()) } },

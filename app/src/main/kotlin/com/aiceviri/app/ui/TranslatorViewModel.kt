@@ -33,6 +33,10 @@ import com.aiceviri.core.model.userMessage
 import com.aiceviri.core.openai.OpenAiSpeechToText
 import com.aiceviri.core.openai.OpenAiTextToSpeech
 import com.aiceviri.core.openai.OpenAiTranslator
+import com.aiceviri.core.openai.KeyHints
+import com.aiceviri.core.pipeline.TranslationRequest
+import com.aiceviri.core.model.LanguagePair
+import com.aiceviri.core.model.Languages
 import com.aiceviri.core.pipeline.PipelineConfig
 import com.aiceviri.core.pipeline.PipelineEvent
 import com.aiceviri.core.pipeline.TranslationPipeline
@@ -139,9 +143,11 @@ class TranslatorViewModel(application: Application) : AndroidViewModel(applicati
     private val deviceTts = DeviceTextToSpeech(application)
     private var ttsFallbackWarned = false
 
+    private val translator = OpenAiTranslator({ settingsRepo.current.toOpenAiConfig() }, app.http)
+
     private val pipeline = TranslationPipeline(
         stt = OpenAiSpeechToText({ settingsRepo.current.toOpenAiConfig() }, app.http),
-        translator = OpenAiTranslator({ settingsRepo.current.toOpenAiConfig() }, app.http),
+        translator = translator,
         tts = SwitchingTextToSpeech(
             useDevice = { settingsRepo.current.useDeviceTts },
             cloud = OpenAiTextToSpeech({ settingsRepo.current.toOpenAiConfig() }, app.http),
@@ -547,6 +553,43 @@ class TranslatorViewModel(application: Application) : AndroidViewModel(applicati
                 if (usingHeadsetMic) router.stopHeadsetMic()
                 _state.update { it.copy(testing = false, level = 0f, diagnostic = lines.joinToString("\n")) }
             }
+        }
+    }
+
+    /** Anahtarı ve çeviri modelini tek bir küçük çeviriyle dener; sorunu açıkça söyler. */
+    fun verifyKey() {
+        if (_state.value.testing) return
+        val s = settingsRepo.current
+        KeyHints.formatProblem(s.apiKey)?.let { p ->
+            _state.update { it.copy(diagnostic = "Anahtar ❌ $p") }
+            return
+        }
+        KeyHints.mismatch(s.apiKey, s.baseUrl)?.let { p ->
+            val name = if (p == KeyHints.Provider.OPENAI) "OpenAI" else "Groq"
+            _state.update { it.copy(diagnostic = "Anahtar ❌ Bu bir $name anahtarı ama servis adresi başka bir servisi gösteriyor. Yukarıdan \"$name\" hazır ayarına dokunun.") }
+            return
+        }
+        viewModelScope.launch {
+            _state.update { it.copy(testing = true, diagnostic = "🔑 Anahtar deneniyor…") }
+            val msg = try {
+                val r = translator.translate(
+                    TranslationRequest("Merhaba, nasılsın?", Languages.TURKISH, LanguagePair(Languages.TURKISH, Languages.ENGLISH)),
+                )
+                "Anahtar ✅ Çalışıyor (${s.translateModel}): \"${r.text}\""
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val hint = (e as? ApiHttpException)?.let { h ->
+                    when (h.code) {
+                        401 -> "\nAnahtar yanlış ya da silinmiş. OpenAI'de yeni anahtar oluşturup tekrar yapıştırın."
+                        429 -> "\nOpenAI hesabında bakiye yok olabilir: platform.openai.com → Billing'den en az 5 \$ yükleyin."
+                        403, 404 -> "\nHesabın bu modele erişimi yok. OpenAI'de organizasyon doğrulaması gerekebilir."
+                        else -> ""
+                    }
+                }.orEmpty()
+                "Anahtar ❌ ${e.userMessage()}$hint"
+            }
+            _state.update { it.copy(testing = false, diagnostic = msg) }
         }
     }
 
