@@ -138,3 +138,66 @@ class UtteranceSegmenter(
         return if (speechMs >= minSpeechMs) AudioClip(samples, sampleRate) else null
     }
 }
+
+/**
+ * Bulut ses modellerinin döndürdüğü WAV'ı Android'in oynatabileceği hale getirir.
+ * Akış (streaming) için üretilmiş WAV'larda RIFF/data boyutları 0 ya da 0xFFFFFFFF olur;
+ * MediaPlayer bunları "Prepare failed (0x1)" ile reddeder. Boyutlar gerçek uzunluktan
+ * yeniden yazılır. Başlıksız ham PCM16 gelirse (24 kHz mono) başlık eklenir.
+ */
+object WavRepair {
+    const val RAW_PCM_SAMPLE_RATE = 24_000
+
+    fun repair(bytes: ByteArray): ByteArray {
+        if (!isRiff(bytes)) return wrapPcm16(bytes, RAW_PCM_SAMPLE_RATE)
+        val out = bytes.copyOf()
+        putInt(out, 4, out.size - 8)
+        // Parçaları gez, "data" parçasını bul ve boyutunu dosyanın kalanına eşitle.
+        var pos = 12
+        while (pos + 8 <= out.size) {
+            val id = String(out, pos, 4, Charsets.US_ASCII)
+            val size = getInt(out, pos + 4)
+            if (id == "data") {
+                val real = out.size - (pos + 8)
+                putInt(out, pos + 4, real - (real and 1))
+                return out
+            }
+            if (size < 0 || pos + 8 + size > out.size) break
+            pos += 8 + size + (size and 1)
+        }
+        // Parça zinciri bozuksa "data" etiketini doğrudan ara.
+        val at = indexOf(out, "data".toByteArray(Charsets.US_ASCII), 12)
+        if (at >= 0 && at + 8 <= out.size) {
+            val real = out.size - (at + 8)
+            putInt(out, at + 4, real - (real and 1))
+        }
+        return out
+    }
+
+    private fun indexOf(b: ByteArray, pat: ByteArray, from: Int): Int {
+        outer@ for (i in from..b.size - pat.size) {
+            for (j in pat.indices) if (b[i + j] != pat[j]) continue@outer
+            return i
+        }
+        return -1
+    }
+
+    fun isRiff(b: ByteArray) = b.size >= 12 &&
+        String(b, 0, 4, Charsets.US_ASCII) == "RIFF" && String(b, 8, 4, Charsets.US_ASCII) == "WAVE"
+
+    fun wrapPcm16(pcm: ByteArray, sampleRate: Int): ByteArray {
+        val even = pcm.size - (pcm.size and 1)
+        val samples = ShortArray(even / 2) { i ->
+            ((pcm[2 * i].toInt() and 0xFF) or (pcm[2 * i + 1].toInt() shl 8)).toShort()
+        }
+        return WavEncoder.encode(AudioClip(samples, sampleRate))
+    }
+
+    internal fun getInt(b: ByteArray, at: Int): Int =
+        (b[at].toInt() and 0xFF) or (b[at + 1].toInt() and 0xFF shl 8) or
+            (b[at + 2].toInt() and 0xFF shl 16) or (b[at + 3].toInt() and 0xFF shl 24)
+
+    private fun putInt(b: ByteArray, at: Int, v: Int) {
+        b[at] = v.toByte(); b[at + 1] = (v shr 8).toByte(); b[at + 2] = (v shr 16).toByte(); b[at + 3] = (v shr 24).toByte()
+    }
+}

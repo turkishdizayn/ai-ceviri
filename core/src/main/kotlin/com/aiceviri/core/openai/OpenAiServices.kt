@@ -2,6 +2,7 @@ package com.aiceviri.core.openai
 
 import com.aiceviri.core.audio.AudioClip
 import com.aiceviri.core.audio.WavEncoder
+import com.aiceviri.core.audio.WavRepair
 import com.aiceviri.core.model.ApiHttpException
 import com.aiceviri.core.model.ApiKeyMissingException
 import com.aiceviri.core.model.Language
@@ -306,7 +307,7 @@ class OpenAiTextToSpeech(
             }
             val data = obj.path("choices", 0, "message", "audio", "data") as? String
                 ?: throw IllegalStateException("Seslendirme cevabında ses yok")
-            return java.util.Base64.getDecoder().decode(data)
+            return WavRepair.repair(java.util.Base64.getDecoder().decode(data))
         }
     }
 }

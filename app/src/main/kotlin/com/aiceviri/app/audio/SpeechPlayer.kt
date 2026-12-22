@@ -3,12 +3,17 @@ package com.aiceviri.app.audio
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
+import android.media.AudioFormat
+import android.media.AudioTrack
 import android.media.MediaPlayer
 import android.os.Build
 import com.aiceviri.core.model.Speaker
 import com.aiceviri.core.pipeline.AudioOutput
 import com.aiceviri.core.pipeline.SynthesizedAudio
+import com.aiceviri.core.audio.WavRepair
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -43,7 +48,16 @@ class SpeechPlayer(
         }
         try {
             _playing.value = true
-            withContext(Dispatchers.Main) { playFile(file, routeFor(target)) }
+            val device = routeFor(target)
+            try {
+                withContext(Dispatchers.Main) { playFile(file, device) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Bazı telefonların oynatıcısı bulut WAV'ını açamıyor: ham PCM'i doğrudan çal.
+                if (audio.mimeType != "audio/wav") throw e
+                playPcm(audio.bytes, device)
+            }
         } finally {
             _playing.value = false
             file.delete()
@@ -93,6 +107,57 @@ class SpeechPlayer(
         }
         cont.invokeOnCancellation {
             android.os.Handler(android.os.Looper.getMainLooper()).post { stopThis() }
+        }
+    }
+
+    /** WAV içindeki 16-bit PCM'i AudioTrack ile çalar (MediaPlayer yedeği). */
+    private suspend fun playPcm(wav: ByteArray, device: AudioDeviceInfo?) = withContext(Dispatchers.IO) {
+        val fixed = WavRepair.repair(wav)
+        var rate = WavRepair.RAW_PCM_SAMPLE_RATE
+        var channels = 1
+        var dataAt = 44
+        var pos = 12
+        while (pos + 8 <= fixed.size) {
+            val id = String(fixed, pos, 4, Charsets.US_ASCII)
+            val size = WavRepair.getInt(fixed, pos + 4)
+            if (id == "fmt " && pos + 16 <= fixed.size) {
+                channels = (fixed[pos + 10].toInt() and 0xFF).coerceIn(1, 2)
+                rate = WavRepair.getInt(fixed, pos + 12).takeIf { it in 8_000..48_000 } ?: rate
+            }
+            if (id == "data") { dataAt = pos + 8; break }
+            if (size < 0) break
+            pos += 8 + size + (size and 1)
+        }
+        val length = (fixed.size - dataAt).coerceAtLeast(0) and 1.inv()
+        if (length == 0) throw IllegalStateException("Ses çalınamadı: boş ses verisi")
+        val usage = if (voiceCall()) AudioAttributes.USAGE_VOICE_COMMUNICATION else AudioAttributes.USAGE_MEDIA
+        val track = AudioTrack.Builder()
+            .setAudioAttributes(AudioAttributes.Builder().setUsage(usage).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+            .setAudioFormat(
+                AudioFormat.Builder()
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(rate)
+                    .setChannelMask(if (channels == 2) AudioFormat.CHANNEL_OUT_STEREO else AudioFormat.CHANNEL_OUT_MONO)
+                    .build()
+            )
+            .setTransferMode(AudioTrack.MODE_STATIC)
+            .setBufferSizeInBytes(length)
+            .build()
+        var stopped = false
+        stopCurrent = { stopped = true; runCatching { track.stop() } }
+        try {
+            if (device != null) track.setPreferredDevice(device)
+            track.write(fixed, dataAt, length)
+            track.play()
+            val frames = length / (2 * channels)
+            val endMs = System.currentTimeMillis() + frames * 1000L / rate + 300
+            while (!stopped && System.currentTimeMillis() < endMs && track.playbackHeadPosition < frames) {
+                delay(30)
+            }
+        } finally {
+            stopCurrent = null
+            runCatching { track.stop() }
+            track.release()
         }
     }
 
