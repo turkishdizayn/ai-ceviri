@@ -125,7 +125,7 @@ jobs:
   # main'e her push'ta, testler geçtiyse APK bir GitHub Release'e eklenir.
   # Sabit indirme linki: https://github.com/<repo>/releases/latest/download/ai-ceviri.apk
   release:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
     needs: [build, emulator]
     runs-on: ubuntu-latest
     steps:
@@ -160,7 +160,7 @@ jobs:
           cat out.txt
           test $code -ne 0 && grep -q "UPSTREAM_API_KEY" out.txt
       - name: İmajı GitHub Container Registry'ye yükle (yalnızca main)
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
