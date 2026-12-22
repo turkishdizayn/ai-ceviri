@@ -197,7 +197,7 @@ object WavRepair {
         return WavEncoder.encode(AudioClip(samples, sampleRate))
     }
 
-    internal fun getInt(b: ByteArray, at: Int): Int =
+    fun getInt(b: ByteArray, at: Int): Int =
         (b[at].toInt() and 0xFF) or (b[at + 1].toInt() and 0xFF shl 8) or
             (b[at + 2].toInt() and 0xFF shl 16) or (b[at + 3].toInt() and 0xFF shl 24)
 
