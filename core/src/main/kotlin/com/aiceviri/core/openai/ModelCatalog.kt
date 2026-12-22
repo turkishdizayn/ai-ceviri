@@ -18,6 +18,9 @@ object ModelCatalog {
     const val TTS = "gpt-audio-1.5"
     const val TTS_VOICE = "alloy"
 
+    /** Metni aynen okuyan asıl seslendirme modeli; kapanana kadar [TTS] yerine tercih edilir. */
+    const val TTS_READER = "gpt-4o-mini-tts"
+
     data class Retirement(val shutdown: LocalDate, val replacement: String)
 
     private val stt = mapOf(
@@ -50,6 +53,10 @@ object ModelCatalog {
     fun sttRetirement(model: String) = stt[model.trim().lowercase()]
     fun translateRetirement(model: String) = translate[model.trim().lowercase()]
     fun ttsRetirement(model: String) = tts[model.trim().lowercase()]
+
+    /** [TTS_READER] bu serviste ve bu tarihte kullanılabilir mi? */
+    fun readerAvailable(baseUrl: String, today: LocalDate): Boolean =
+        isOpenAi(baseUrl) && today.isBefore(tts.getValue(TTS_READER).shutdown)
 
     data class Models(val stt: String, val translate: String, val tts: String, val voice: String)
 

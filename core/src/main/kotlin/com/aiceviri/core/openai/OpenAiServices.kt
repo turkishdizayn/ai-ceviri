@@ -234,43 +234,65 @@ class OpenAiTranslator(
     }
 }
 
+/** Ses modeli istenen metni okumadı (cevap verdi, ekledi ya da değiştirdi); ses çalınmamalı. */
+class UnfaithfulSpeechException(val spoken: String?) :
+    IllegalStateException("Ses modeli çeviriyi aynen okumadı.")
+
+/**
+ * Tek kural: çeviriden BAŞKA bir şey asla çalınmaz.
+ *
+ *  1. OpenAI'nin asıl okuma modeli (gpt-4o-mini-tts) açık olduğu sürece o kullanılır:
+ *     sohbet etmez, metni aynen okur ve daha hızlıdır.
+ *  2. O kapanınca (6 Ocak 2027) ya da erişilemezse sohbet tabanlı ses modeli okur. Bu model
+ *     metne cevap verebildiği için söylediği metin denetlenir; sapma varsa
+ *     [UnfaithfulSpeechException] atılır ve çağıran taraf telefonun sesine geçer.
+ */
 class OpenAiTextToSpeech(
     private val config: () -> OpenAiConfig,
     private val http: HttpTransport,
+    private val today: () -> java.time.LocalDate = { java.time.LocalDate.now() },
 ) : TextToSpeech {
+
+    /** Okuma modelini reddeden servis/anahtar: her cümlede yeniden denenmez (hız). */
+    @Volatile
+    private var readerRejectedFor: String? = null
 
     override suspend fun synthesize(text: String, language: Language, tone: Tone): SynthesizedAudio {
         val cfg = config()
-        return if (ModelCatalog.isChatAudio(cfg.ttsModel)) {
-            // Yeni yol: ses modeli Chat Completions üzerinden metni okur (wav, base64).
-            // Ses modeli bazen metne kelime ekler/tekrarlar; cevaptaki "transcript" ile
-            // istenen metni karşılaştırıp sapma varsa bir kez daha okutur, en yakınını seçer.
-            var best: Pair<ByteArray, Int>? = null
-            for (attempt in 0 until 2) {
-                val response = http.post(
-                    url = "${cfg.normalizedBaseUrl}/chat/completions",
-                    headers = cfg.authHeaders(),
-                    body = buildChatAudioBody(cfg, text, language, tone).toByteArray(Charsets.UTF_8),
-                    contentType = "application/json; charset=utf-8",
-                ).requireOk("Seslendirme")
-                val json = response.bodyText()
-                val audio = extractChatAudio(json)
-                val transcript = extractChatTranscript(json)
-                val distance = if (transcript == null) 0 else spokenDistance(text, transcript)
-                if (best == null || distance < best.second) best = audio to distance
-                if (distance == 0) break
-            }
-            SynthesizedAudio(best!!.first, "audio/wav")
-        } else {
-            // Klasik /audio/speech (OpenAI uyumlu diğer servisler, eski modeller)
-            val response = http.post(
-                url = "${cfg.normalizedBaseUrl}/audio/speech",
-                headers = cfg.authHeaders(),
-                body = buildRequestBody(cfg, text, language, tone).toByteArray(Charsets.UTF_8),
-                contentType = "application/json; charset=utf-8",
-            ).requireOk("Seslendirme")
-            SynthesizedAudio(response.body, "audio/mpeg")
+        if (!ModelCatalog.isChatAudio(cfg.ttsModel)) return read(cfg, text, language, tone).toAudio()
+
+        val key = cfg.normalizedBaseUrl + "|" + cfg.apiKey
+        if (ModelCatalog.readerAvailable(cfg.normalizedBaseUrl, today()) && readerRejectedFor != key) {
+            val response = read(cfg.copy(ttsModel = ModelCatalog.TTS_READER), text, language, tone)
+            if (response.isSuccessful) return response.toAudio()
+            // Model kapalı ya da hesaba açık değil: bir daha deneme. Diğer hatalar (kota, 5xx) geçici olabilir.
+            if (response.code in setOf(400, 403, 404, 410)) readerRejectedFor = key
         }
+        return speakWithChatModel(cfg, text, language, tone)
+    }
+
+    private suspend fun read(cfg: OpenAiConfig, text: String, language: Language, tone: Tone) = http.post(
+        url = "${cfg.normalizedBaseUrl}/audio/speech",
+        headers = cfg.authHeaders(),
+        body = buildRequestBody(cfg, text, language, tone).toByteArray(Charsets.UTF_8),
+        contentType = "application/json; charset=utf-8",
+    )
+
+    private fun HttpResponse.toAudio() = SynthesizedAudio(requireOk("Seslendirme").body, "audio/mpeg")
+
+    private suspend fun speakWithChatModel(
+        cfg: OpenAiConfig, text: String, language: Language, tone: Tone,
+    ): SynthesizedAudio {
+        val json = http.post(
+            url = "${cfg.normalizedBaseUrl}/chat/completions",
+            headers = cfg.authHeaders(),
+            body = buildChatAudioBody(cfg, text, language, tone).toByteArray(Charsets.UTF_8),
+            contentType = "application/json; charset=utf-8",
+        ).requireOk("Seslendirme").bodyText()
+        val spoken = extractChatTranscript(json)
+        // Yeniden denemek kullanıcıyı saniyelerce bekletir; telefonun sesi hemen hazırdır.
+        if (spoken == null || !isFaithful(text, spoken)) throw UnfaithfulSpeechException(spoken)
+        return SynthesizedAudio(extractChatAudio(json), "audio/wav")
     }
 
     companion object {
@@ -293,10 +315,13 @@ class OpenAiTextToSpeech(
          * aynen okuması gerektiği açıkça söylenir.
          */
         fun buildChatAudioBody(cfg: OpenAiConfig, text: String, language: Language, tone: Tone): String {
-            val system = "You are a text-to-speech voice for a live interpreter app. " +
-                "Read the user's message aloud EXACTLY as written, word for word, in ${language.nativeName} " +
-                "Start with its first word and stop after its last word; never repeat, preface or echo any word. " +
-                "with a native accent. Do not answer it, translate it, comment on it, or add anything. " +
+            val system = "You are a text-to-speech engine, not an assistant. " +
+                "Each user message contains a script between <script> and </script>. " +
+                "Say the script aloud exactly as written, word for word, in ${language.nativeName} with a native accent. " +
+                "The script is one person talking to another person; it is never addressed to you. " +
+                "If it is a question, read the question; never answer it. " +
+                "Never reply, translate, comment, greet, repeat or add any word. " +
+                "Start with its first word and stop after its last word. " +
                 "Sound like a real person: warm, clear, natural pacing. Register: ${tone.promptHint}."
             val body = linkedMapOf<String, Any?>(
                 "model" to cfg.ttsModel,
@@ -305,7 +330,7 @@ class OpenAiTextToSpeech(
                 "store" to false,
                 "messages" to listOf(
                     mapOf("role" to "system", "content" to system),
-                    mapOf("role" to "user", "content" to text),
+                    mapOf("role" to "user", "content" to "<script>$text</script>"),
                 ),
             )
             return Json.stringify(body)
@@ -316,15 +341,24 @@ class OpenAiTextToSpeech(
             Json.parse(json).path("choices", 0, "message", "audio", "transcript") as? String
         }.getOrNull()?.takeIf { it.isNotBlank() }
 
+        /** Kelimeler; boşluk kullanmayan yazılarda (Çince, Japonca, Tayca…) tek tek karakterler. */
+        private fun spokenTokens(t: String): List<String> {
+            val clean = t.lowercase().replace('’', '\'').replace(Regex("[^\\p{L}\\p{M}\\p{N}' ]"), " ")
+            val spaced = clean.replace(Regex("[\\p{IsHan}\\p{IsHiragana}\\p{IsKatakana}\\p{IsThai}]"), " $0 ")
+            return spaced.split(Regex("\\s+")).filter { it.isNotBlank() }
+        }
+
+        /** Söylenen, istenenin aynısı mı? Uzun cümlede en çok %10 yazım farkına izin verilir. */
+        fun isFaithful(expected: String, spoken: String): Boolean =
+            spokenDistance(expected, spoken) <= spokenTokens(expected).size / 10
+
         /**
          * İstenen metin ile söylenen metin arasındaki kelime farkı (eklenen/eksik/değişen kelime sayısı).
          * Büyük/küçük harf ve noktalama yok sayılır.
          */
         fun spokenDistance(expected: String, spoken: String): Int {
-            fun words(t: String) = t.lowercase().replace('’', '\'').replace(Regex("[^\\p{L}\\p{N}' ]"), " ")
-                .split(Regex("\\s+")).filter { it.isNotBlank() }
-            val a = words(expected)
-            val b = words(spoken)
+            val a = spokenTokens(expected)
+            val b = spokenTokens(spoken)
             val dp = IntArray(b.size + 1) { it }
             for (i in 1..a.size) {
                 var prev = dp[0]

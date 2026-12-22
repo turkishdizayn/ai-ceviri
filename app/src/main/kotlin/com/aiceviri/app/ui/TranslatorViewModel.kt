@@ -33,6 +33,7 @@ import com.aiceviri.core.model.userMessage
 import com.aiceviri.core.openai.OpenAiSpeechToText
 import com.aiceviri.core.openai.OpenAiTextToSpeech
 import com.aiceviri.core.openai.OpenAiTranslator
+import com.aiceviri.core.openai.UnfaithfulSpeechException
 import com.aiceviri.core.openai.KeyHints
 import com.aiceviri.core.pipeline.TranslationRequest
 import com.aiceviri.core.model.LanguagePair
@@ -153,7 +154,7 @@ class TranslatorViewModel(application: Application) : AndroidViewModel(applicati
             cloud = OpenAiTextToSpeech({ settingsRepo.current.toOpenAiConfig() }, app.http),
             device = deviceTts,
             onFallback = { e ->
-                if (!ttsFallbackWarned) {
+                if (e !is UnfaithfulSpeechException && !ttsFallbackWarned) {
                     ttsFallbackWarned = true
                     _state.update { it.copy(evo = EvoScript.cloudVoiceFallback()) }
                 }
