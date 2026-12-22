@@ -242,14 +242,25 @@ class OpenAiTextToSpeech(
     override suspend fun synthesize(text: String, language: Language, tone: Tone): SynthesizedAudio {
         val cfg = config()
         return if (ModelCatalog.isChatAudio(cfg.ttsModel)) {
-            // Yeni yol: ses modeli Chat Completions üzerinden metni okur (wav, base64)
-            val response = http.post(
-                url = "${cfg.normalizedBaseUrl}/chat/completions",
-                headers = cfg.authHeaders(),
-                body = buildChatAudioBody(cfg, text, language, tone).toByteArray(Charsets.UTF_8),
-                contentType = "application/json; charset=utf-8",
-            ).requireOk("Seslendirme")
-            SynthesizedAudio(extractChatAudio(response.bodyText()), "audio/wav")
+            // Yeni yol: ses modeli Chat Completions üzerinden metni okur (wav, base64).
+            // Ses modeli bazen metne kelime ekler/tekrarlar; cevaptaki "transcript" ile
+            // istenen metni karşılaştırıp sapma varsa bir kez daha okutur, en yakınını seçer.
+            var best: Pair<ByteArray, Int>? = null
+            for (attempt in 0 until 2) {
+                val response = http.post(
+                    url = "${cfg.normalizedBaseUrl}/chat/completions",
+                    headers = cfg.authHeaders(),
+                    body = buildChatAudioBody(cfg, text, language, tone).toByteArray(Charsets.UTF_8),
+                    contentType = "application/json; charset=utf-8",
+                ).requireOk("Seslendirme")
+                val json = response.bodyText()
+                val audio = extractChatAudio(json)
+                val transcript = extractChatTranscript(json)
+                val distance = if (transcript == null) 0 else spokenDistance(text, transcript)
+                if (best == null || distance < best.second) best = audio to distance
+                if (distance == 0) break
+            }
+            SynthesizedAudio(best!!.first, "audio/wav")
         } else {
             // Klasik /audio/speech (OpenAI uyumlu diğer servisler, eski modeller)
             val response = http.post(
@@ -284,6 +295,7 @@ class OpenAiTextToSpeech(
         fun buildChatAudioBody(cfg: OpenAiConfig, text: String, language: Language, tone: Tone): String {
             val system = "You are a text-to-speech voice for a live interpreter app. " +
                 "Read the user's message aloud EXACTLY as written, word for word, in ${language.nativeName} " +
+                "Start with its first word and stop after its last word; never repeat, preface or echo any word. " +
                 "with a native accent. Do not answer it, translate it, comment on it, or add anything. " +
                 "Sound like a real person: warm, clear, natural pacing. Register: ${tone.promptHint}."
             val body = linkedMapOf<String, Any?>(
@@ -297,6 +309,33 @@ class OpenAiTextToSpeech(
                 ),
             )
             return Json.stringify(body)
+        }
+
+        /** Ses modelinin gerçekte söylediği metin (message.audio.transcript). */
+        fun extractChatTranscript(json: String): String? = runCatching {
+            Json.parse(json).path("choices", 0, "message", "audio", "transcript") as? String
+        }.getOrNull()?.takeIf { it.isNotBlank() }
+
+        /**
+         * İstenen metin ile söylenen metin arasındaki kelime farkı (eklenen/eksik/değişen kelime sayısı).
+         * Büyük/küçük harf ve noktalama yok sayılır.
+         */
+        fun spokenDistance(expected: String, spoken: String): Int {
+            fun words(t: String) = t.lowercase().replace('’', '\'').replace(Regex("[^\\p{L}\\p{N}' ]"), " ")
+                .split(Regex("\\s+")).filter { it.isNotBlank() }
+            val a = words(expected)
+            val b = words(spoken)
+            val dp = IntArray(b.size + 1) { it }
+            for (i in 1..a.size) {
+                var prev = dp[0]
+                dp[0] = i
+                for (j in 1..b.size) {
+                    val cur = dp[j]
+                    dp[j] = minOf(dp[j] + 1, dp[j - 1] + 1, prev + if (a[i - 1] == b[j - 1]) 0 else 1)
+                    prev = cur
+                }
+            }
+            return dp[b.size]
         }
 
         fun extractChatAudio(json: String): ByteArray {
