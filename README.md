@@ -1,4 +1,6 @@
-# AI Çeviri — Markadan bağımsız, yapay zekâ destekli canlı çeviri
+# Tercumo — Markadan bağımsız, yapay zekâ destekli canlı çeviri
+
+Uygulamanın asistan karakteri **Evo**'dur: kullanıcıyı karşılar, yönlendirir ve sorunlarda ne yapılacağını söyler (bkz. [docs/EVO.md](docs/EVO.md)).
 
 Herhangi bir Bluetooth veya kablolu kulaklıkla (AirPods, Galaxy Buds, JBL, Xiaomi, Sony, Monoise P-Q16, isimsiz TWS modeller…) ya da kulaklık olmadan yalnızca telefonla çalışan Android çeviri uygulaması.
 

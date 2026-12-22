@@ -1,5 +1,7 @@
 package com.aiceviri.app.ui
 
+import com.aiceviri.app.ui.evo.EvoBubble
+import com.aiceviri.core.evo.EvoScript
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -30,11 +32,8 @@ fun RecordsScreen(state: UiState, vm: TranslatorViewModel) {
     Column(Modifier.fillMaxSize()) {
         Header("Kayıtlar", onBack = vm::back)
         if (state.records.isEmpty()) {
-            Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
-                Text(
-                    "Henüz kayıt yok.\nYaptığınız her konuşma ve foto çevirisi burada otomatik saklanır.",
-                    style = MaterialTheme.typography.bodyLarge,
-                )
+            Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                EvoBubble(EvoScript.emptyConversation("RECORDS", "", ""))
             }
             return@Column
         }

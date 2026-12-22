@@ -12,6 +12,9 @@ services:
       - db-data:/var/lib/postgresql/data
 
   server:
+    # GitHub'da her güncellemede otomatik yayınlanan hazır imaj.
+    # Kendiniz derlemek isterseniz: docker compose up -d --build
+    image: ghcr.io/turkishdizayn/ai-ceviri-server:latest
     build:
       context: ..
       dockerfile: server/Dockerfile

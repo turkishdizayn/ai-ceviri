@@ -12,9 +12,21 @@ fun AppRoot(micGranted: Boolean, onRequestPermission: () -> Unit) {
     val settings by vm.settings.collectAsStateWithLifecycle()
     val headset by vm.headset.collectAsStateWithLifecycle()
 
-    BackHandler(enabled = state.screen != Screen.HOME) { vm.back() }
+    BackHandler(enabled = state.screen != Screen.HOME && state.screen != Screen.WELCOME) { vm.back() }
 
     when (state.screen) {
+        Screen.WELCOME -> WelcomeScreen(
+            settings = settings,
+            headset = headset,
+            accountBusy = state.accountBusy,
+            accountMessage = state.accountMessage,
+            onLanguageA = { lang -> vm.updateSettings { it.copy(languageA = lang) } },
+            onLanguageB = { lang -> vm.updateSettings { it.copy(languageB = lang) } },
+            onSwap = vm::swapLanguages,
+            onConnect = { url, done -> vm.connectServer(url, done) },
+            onUseOwnKey = { vm.finishOnboarding(); vm.openSettings() },
+            onFinish = vm::finishOnboarding,
+        )
         Screen.HOME -> HomeScreen(
             settings = settings,
             headset = headset,
@@ -27,6 +39,10 @@ fun AppRoot(micGranted: Boolean, onRequestPermission: () -> Unit) {
             onLanguageA = { lang -> vm.updateSettings { it.copy(languageA = lang) } },
             onLanguageB = { lang -> vm.updateSettings { it.copy(languageB = lang) } },
             onSwap = vm::swapLanguages,
+            account = state.account,
+            evo = state.evo,
+            onEvoAction = vm::onEvoAction,
+            onDismissEvo = vm::dismissError,
         )
         Screen.CONVERSATION -> ConversationScreen(
             state = state,
@@ -49,6 +65,13 @@ fun AppRoot(micGranted: Boolean, onRequestPermission: () -> Unit) {
             level = state.level,
             onMicTest = vm::runMicTest,
             onSpeakerTest = vm::runSpeakerTest,
+            account = state.account,
+            accountBusy = state.accountBusy,
+            accountMessage = state.accountMessage,
+            onConnect = { url -> vm.connectServer(url) },
+            onDisconnect = vm::disconnectServer,
+            onRedeem = vm::redeemCode,
+            onRefresh = vm::refreshAccount,
         )
     }
 }

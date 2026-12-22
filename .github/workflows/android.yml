@@ -8,6 +8,7 @@ on:
 
 permissions:
   contents: write
+  packages: write
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -82,3 +83,15 @@ jobs:
           code=$?
           cat out.txt
           test $code -ne 0 && grep -q "UPSTREAM_API_KEY" out.txt
+      - name: İmajı GitHub Container Registry'ye yükle (yalnızca main)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/ai-ceviri-server
+          echo "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker tag ai-ceviri-server "$IMAGE:latest"
+          docker tag ai-ceviri-server "$IMAGE:${GITHUB_SHA::7}"
+          docker push "$IMAGE:latest"
+          docker push "$IMAGE:${GITHUB_SHA::7}"
+          echo "Yayınlandı: $IMAGE:latest ve $IMAGE:${GITHUB_SHA::7}" >> "$GITHUB_STEP_SUMMARY"

@@ -13,6 +13,10 @@ import androidx.compose.ui.unit.dp
 import com.aiceviri.app.data.AppSettings
 import com.aiceviri.app.data.ServicePreset
 import com.aiceviri.core.model.Tone
+import com.aiceviri.app.ui.evo.EvoBubble
+import com.aiceviri.core.account.AccountInfo
+import com.aiceviri.core.evo.EvoLine
+import com.aiceviri.core.evo.EvoMood
 
 @Composable
 fun SettingsScreen(
@@ -24,6 +28,13 @@ fun SettingsScreen(
     level: Float = 0f,
     onMicTest: () -> Unit = {},
     onSpeakerTest: () -> Unit = {},
+    account: AccountInfo? = null,
+    accountBusy: Boolean = false,
+    accountMessage: String? = null,
+    onConnect: (String) -> Unit = {},
+    onDisconnect: () -> Unit = {},
+    onRedeem: (String) -> Unit = {},
+    onRefresh: () -> Unit = {},
 ) {
     Column(Modifier.fillMaxSize()) {
         Header("Ayarlar", onBack = onBack)
@@ -36,6 +47,9 @@ fun SettingsScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            Section("Tercumo hesabı")
+            AccountSection(settings, account, accountBusy, accountMessage, onConnect, onDisconnect, onRedeem, onRefresh)
+
             Section("Test")
             Text(
                 "Bir şey çalışmıyorsa önce bu testleri yapın; sonuç sorunun mikrofonda mı, servis ayarında mı, seste mi olduğunu gösterir.",
@@ -52,7 +66,8 @@ fun SettingsScreen(
                 }
             }
 
-            Section("Hazır ayar")
+            if (!settings.useServer) {
+            Section("Kendi anahtarınla kullan")
             ServicePreset.entries.forEach { preset ->
                 OutlinedButton(onClick = { onChange(preset.apply) }, modifier = Modifier.fillMaxWidth()) {
                     Text(preset.title)
@@ -99,6 +114,8 @@ fun SettingsScreen(
                     "Kapanan OpenAI modelleri uygulama açılışında otomatik olarak güncel karşılıklarına taşınır.",
                 style = MaterialTheme.typography.bodySmall,
             )
+
+            } // !useServer
 
             Section("Çeviri üslubu")
             Tone.entries.forEach { tone ->
@@ -168,4 +185,76 @@ private fun SwitchRow(title: String, checked: Boolean, onChecked: (Boolean) -> U
         }
         Switch(checked = checked, onCheckedChange = onChecked)
     }
+}
+
+@Composable
+private fun AccountSection(
+    settings: AppSettings,
+    account: AccountInfo?,
+    busy: Boolean,
+    message: String?,
+    onConnect: (String) -> Unit,
+    onDisconnect: () -> Unit,
+    onRedeem: (String) -> Unit,
+    onRefresh: () -> Unit,
+) {
+    if (!settings.useServer) {
+        var url by remember { mutableStateOf("") }
+        EvoBubble(
+            EvoLine(
+                EvoMood.IDLE,
+                "Tercumo sunucusuna bağlanırsan anahtar girmen gerekmez; ücretsiz süren ve premium kodların burada görünür.",
+            ),
+            avatarSize = 40.dp,
+        )
+        OutlinedTextField(
+            value = url,
+            onValueChange = { url = it },
+            label = { Text("Sunucu adresi") },
+            placeholder = { Text("api.tercumo.com") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Button(onClick = { onConnect(url) }, enabled = !busy && url.isNotBlank(), modifier = Modifier.fillMaxWidth()) {
+            Text(if (busy) "Bağlanıyor…" else "Bağlan")
+        }
+    } else {
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(settings.serverUrl, style = MaterialTheme.typography.labelMedium)
+                if (account == null) {
+                    Text("Hesap bilgisi yükleniyor…")
+                } else {
+                    val days = account.premiumDaysLeft(System.currentTimeMillis())
+                    Text(
+                        if (account.premium) "★ Premium · $days gün kaldı" else "Ücretsiz plan",
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    Text(
+                        "Bugün: ${account.usedSecondsToday / 60} dk kullanıldı · ${account.remainingMinutes} dk kaldı",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = onRefresh, enabled = !busy) { Text("Yenile") }
+                    TextButton(onClick = onDisconnect, enabled = !busy) { Text("Bağlantıyı kes") }
+                }
+            }
+        }
+        var code by remember { mutableStateOf("") }
+        OutlinedTextField(
+            value = code,
+            onValueChange = { code = it.uppercase() },
+            label = { Text("Premium kod") },
+            placeholder = { Text("ACV-XXXX-XXXX-XXXX") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Button(
+            onClick = { onRedeem(code); code = "" },
+            enabled = !busy && code.isNotBlank(),
+            modifier = Modifier.fillMaxWidth(),
+        ) { Text("Kodu kullan") }
+    }
+    message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
 }

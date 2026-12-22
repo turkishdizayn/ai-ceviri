@@ -1,5 +1,7 @@
 package com.aiceviri.app.ui
 
+import com.aiceviri.app.ui.evo.EvoBubble
+import com.aiceviri.core.evo.EvoScript
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -39,6 +41,12 @@ fun PhotoScreen(state: UiState, settings: AppSettings, vm: TranslatorViewModel) 
 
     Column(Modifier.fillMaxSize()) {
         Header("Foto Çeviri", onBack = vm::back)
+        state.evo?.let {
+            EvoBubble(
+                it, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp), avatarSize = 40.dp,
+                onAction = vm::onEvoAction, onDismiss = vm::dismissError,
+            )
+        }
         state.error?.let { ErrorBanner(it, vm::dismissError) }
         Column(
             Modifier
@@ -48,10 +56,7 @@ fun PhotoScreen(state: UiState, settings: AppSettings, vm: TranslatorViewModel) 
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(
-                "Tabela, menü, etiket veya belgenin fotoğrafını çekin; yazı okunup ${settings.languageA.nameTr} ⇄ ${settings.languageB.nameTr} arasında çevrilir.",
-                style = MaterialTheme.typography.bodyMedium,
-            )
+            EvoBubble(EvoScript.emptyConversation("PHOTO", settings.languageA.nameTr, settings.languageB.nameTr))
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Button(
                     onClick = {

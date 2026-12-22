@@ -21,6 +21,9 @@ import com.aiceviri.app.ui.theme.Orange
 import com.aiceviri.app.ui.theme.Sky
 import com.aiceviri.core.model.Speaker
 import com.aiceviri.core.model.Turn
+import com.aiceviri.app.ui.evo.EvoAvatar
+import com.aiceviri.app.ui.evo.EvoBubble
+import com.aiceviri.core.evo.EvoScript
 
 @Composable
 fun ConversationScreen(
@@ -43,6 +46,12 @@ fun ConversationScreen(
             }
             HeaderAction("Yeni", enabled = state.turns.isNotEmpty(), onClick = vm::clearConversation)
         }
+        state.evo?.let {
+            EvoBubble(
+                it, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp), avatarSize = 40.dp,
+                onAction = vm::onEvoAction, onDismiss = vm::dismissError,
+            )
+        }
         state.error?.let { ErrorBanner(it, vm::dismissError) }
         if (!settings.speakTranslations) {
             Surface(color = MaterialTheme.colorScheme.tertiaryContainer, modifier = Modifier.fillMaxWidth()) {
@@ -64,6 +73,8 @@ fun ConversationScreen(
 private fun StatusLine(state: UiState, modifier: Modifier = Modifier) {
     Column(modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
+            EvoAvatar(state.evoMood, size = 36.dp, level = state.level)
+            Spacer(Modifier.width(8.dp))
             Text(state.status.label, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
             if (state.listening) Text(state.micSource, style = MaterialTheme.typography.labelSmall)
         }
@@ -191,10 +202,10 @@ private fun ColumnScope.Continuous(
     ) {
         if (state.turns.isEmpty()) {
             item {
-                Text(
-                    "${settings.pair.a.nameTr} ⇄ ${settings.pair.b.nativeName}\nKonuşmaya başlayın; dil otomatik algılanır.",
-                    style = MaterialTheme.typography.bodyLarge,
-                    modifier = Modifier.padding(16.dp),
+                EvoBubble(
+                    EvoScript.emptyConversation(state.mode.name, settings.pair.a.nameTr, settings.pair.b.nativeName),
+                    modifier = Modifier.padding(4.dp),
+                    level = state.level,
                 )
             }
         }

@@ -15,7 +15,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.res.stringResource
+import com.aiceviri.app.R
 import com.aiceviri.app.audio.HeadsetInfo
+import com.aiceviri.app.ui.evo.EvoAvatar
+import com.aiceviri.app.ui.evo.EvoBubble
+import com.aiceviri.core.account.AccountInfo
+import com.aiceviri.core.evo.EvoAction
+import com.aiceviri.core.evo.EvoLine
+import com.aiceviri.core.evo.EvoMood
+import com.aiceviri.core.evo.EvoScript
 import com.aiceviri.app.data.AppSettings
 import com.aiceviri.app.ui.theme.Navy
 import com.aiceviri.app.ui.theme.Orange
@@ -39,6 +48,10 @@ fun HomeScreen(
     onLanguageA: (Language) -> Unit,
     onLanguageB: (Language) -> Unit,
     onSwap: () -> Unit,
+    account: AccountInfo? = null,
+    evo: EvoLine? = null,
+    onEvoAction: (EvoAction) -> Unit = {},
+    onDismissEvo: () -> Unit = {},
 ) {
     Column(
         Modifier
@@ -55,14 +68,19 @@ fun HomeScreen(
                 .padding(horizontal = 20.dp, vertical = 12.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
+                EvoAvatar(EvoMood.HAPPY, size = 52.dp)
+                Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
-                    Text("AI Çeviri", color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold)
+                    Text(stringResource(R.string.app_name), color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold)
                     Text("Her kulaklıkla, doğal çeviri", color = Color.White.copy(alpha = 0.7f), fontSize = 14.sp)
                 }
                 TextButton(onClick = onSettings) { Text("⚙️", fontSize = 22.sp) }
             }
             Spacer(Modifier.height(12.dp))
-            HeadsetChip(headset)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                HeadsetChip(headset)
+                if (account != null) AccountChip(account)
+            }
             Spacer(Modifier.height(16.dp))
             Card(shape = RoundedCornerShape(20.dp)) {
                 Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -100,11 +118,18 @@ fun HomeScreen(
             if (!micGranted) {
                 Notice("Mikrofon izni gerekli", "Konuşmaları çevirebilmek için mikrofon izni verin.", "İzin ver", onRequestPermission)
             }
-            if (settings.apiKey.isBlank()) {
-                Notice("Kurulum", "Ayarlar'da hazır ayarı seçip API anahtarınızı girin (Groq ücretsizdir).", "Ayarlara git", onSettings)
+            // Evo: önce varsa uyarısı, yoksa selamı
+            val hour = remember { java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY) }
+            when {
+                evo != null -> EvoBubble(evo, onAction = onEvoAction, onDismiss = onDismissEvo)
+                !settings.hasCredentials -> EvoBubble(
+                    EvoLine(EvoMood.IDLE, "Çeviri yapabilmem için bir hesaba bağlanmam gerekiyor.", EvoAction.OPEN_SETTINGS),
+                    onAction = onEvoAction,
+                )
+                else -> EvoBubble(EvoScript.greeting(hour))
             }
 
-            Text("AI Çeviri", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Text("Çeviri", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             val modeColors = mapOf(Mode.FACE_TO_FACE to Sky, Mode.HEADSET to Orange, Mode.LISTEN to Violet)
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 FeatureTile(Mode.FACE_TO_FACE.icon, Mode.FACE_TO_FACE.title, Mode.FACE_TO_FACE.short, modeColors.getValue(Mode.FACE_TO_FACE), { onOpen(Mode.FACE_TO_FACE) }, Modifier.weight(1f))
@@ -121,6 +146,22 @@ fun HomeScreen(
                 FeatureTile("⚙️", "Ayarlar", "Servis, ses, üslup", Slate, onSettings, Modifier.weight(1f))
             }
         }
+    }
+}
+
+@Composable
+private fun AccountChip(account: AccountInfo) {
+    val days = account.premiumDaysLeft(System.currentTimeMillis())
+    Row(
+        Modifier
+            .clip(RoundedCornerShape(50))
+            .background(if (account.premium) Orange.copy(alpha = 0.25f) else Color.White.copy(alpha = 0.12f))
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+    ) {
+        Text(
+            if (account.premium) "★ Premium · $days gün" else "Bugün ${account.remainingMinutes} dk",
+            color = Color.White, fontSize = 13.sp, maxLines = 1,
+        )
     }
 }
 

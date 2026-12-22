@@ -26,7 +26,21 @@ data class AppSettings(
     val useHeadsetMic: Boolean = false,
     /** Çevirileri sesli oku. */
     val speakTranslations: Boolean = true,
+    /** Tercumo sunucusu (ör. https://api.tercumo.com). Doluysa uygulama sunucu modunda çalışır. */
+    val serverUrl: String = "",
+    /** Sunucunun verdiği kullanıcı jetonu (API anahtarı yerine). */
+    val serverToken: String = "",
+    /** Bu kurulumun kalıcı, rastgele kimliği (sunucu kaydı için). Kişisel bilgi içermez. */
+    val deviceId: String = "",
+    /** İlk açılış rehberi (Evo ile tanışma) tamamlandı mı? */
+    val onboarded: Boolean = false,
 ) {
+    /** Sunucu modunda anahtar telefonda değil sunucuda durur. */
+    val useServer: Boolean get() = serverUrl.isNotBlank()
+
+    /** Çeviri yapabilmek için gereken kimlik bilgisi var mı? */
+    val hasCredentials: Boolean get() = if (useServer) serverToken.isNotBlank() else apiKey.isNotBlank()
+
     /** Seslendirme modeli boş ya da "cihaz" ise telefonun kendi ücretsiz sesi kullanılır. */
     val useDeviceTts: Boolean
         get() = ttsModel.isBlank() || ttsModel.equals("cihaz", ignoreCase = true)
@@ -35,7 +49,17 @@ data class AppSettings(
         get() = if (languageA.code != languageB.code) LanguagePair(languageA, languageB)
         else LanguagePair(languageA, if (languageA == Languages.ENGLISH) Languages.TURKISH else Languages.ENGLISH)
 
-    fun toOpenAiConfig() = OpenAiConfig(
+    fun toOpenAiConfig() = if (useServer) {
+        // Sunucu yalnızca güncel OpenAI modellerine izin verir; seslendirmede telefon sesi seçimi korunur.
+        OpenAiConfig(
+            apiKey = serverToken,
+            baseUrl = serverUrl.trimEnd('/') + "/v1",
+            sttModel = ModelCatalog.STT,
+            translateModel = ModelCatalog.TRANSLATE,
+            ttsModel = if (useDeviceTts) ModelCatalog.TTS else ttsModel,
+            ttsVoice = ttsVoice.ifBlank { ModelCatalog.TTS_VOICE },
+        )
+    } else OpenAiConfig(
         apiKey = apiKey,
         baseUrl = baseUrl.ifBlank { OpenAiConfig.DEFAULT_BASE_URL },
         sttModel = sttModel.ifBlank { ModelCatalog.STT },
@@ -47,7 +71,7 @@ data class AppSettings(
 
 /** Ayarlar ekranındaki tek dokunuşluk servis hazır ayarları. */
 enum class ServicePreset(val title: String, val apply: (AppSettings) -> AppSettings) {
-    OPENAI("OpenAI (en doğal ses, ücretli)", {
+    OPENAI("Kendi OpenAI anahtarım (en doğal ses)", {
         it.copy(
             baseUrl = OpenAiConfig.DEFAULT_BASE_URL,
             sttModel = ModelCatalog.STT,
@@ -55,9 +79,10 @@ enum class ServicePreset(val title: String, val apply: (AppSettings) -> AppSetti
             ttsModel = ModelCatalog.TTS,
             ttsVoice = ModelCatalog.TTS_VOICE,
             speakTranslations = true,
+            serverUrl = "",
         )
     }),
-    GROQ("Groq (ücretsiz) + telefon sesi", {
+    GROQ("Kendi Groq anahtarım (ücretsiz) + telefon sesi", {
         it.copy(
             baseUrl = "https://api.groq.com/openai/v1",
             sttModel = "whisper-large-v3-turbo",
@@ -65,6 +90,7 @@ enum class ServicePreset(val title: String, val apply: (AppSettings) -> AppSetti
             ttsModel = "",
             ttsVoice = "",
             speakTranslations = true,
+            serverUrl = "",
         )
     }),
 }
@@ -78,6 +104,7 @@ enum class ServicePreset(val title: String, val apply: (AppSettings) -> AppSetti
  */
 class SettingsRepository(context: Context) {
     private val prefs = context.getSharedPreferences("ai_ceviri_settings", Context.MODE_PRIVATE)
+
     private val state = MutableStateFlow(migrate(load()))
 
     /**
@@ -117,6 +144,11 @@ class SettingsRepository(context: Context) {
             domain = prefs.getString("domain", d.domain) ?: d.domain,
             useHeadsetMic = prefs.getBoolean("useHeadsetMic", d.useHeadsetMic),
             speakTranslations = prefs.getBoolean("speak", d.speakTranslations),
+            serverUrl = prefs.getString("serverUrl", d.serverUrl) ?: d.serverUrl,
+            serverToken = prefs.getString("serverToken", d.serverToken) ?: d.serverToken,
+            deviceId = prefs.getString("deviceId", null)
+                ?: java.util.UUID.randomUUID().toString().also { prefs.edit().putString("deviceId", it).apply() },
+            onboarded = prefs.getBoolean("onboarded", d.onboarded),
         )
     }
 
@@ -134,6 +166,10 @@ class SettingsRepository(context: Context) {
             .putString("domain", s.domain)
             .putBoolean("useHeadsetMic", s.useHeadsetMic)
             .putBoolean("speak", s.speakTranslations)
+            .putString("serverUrl", s.serverUrl)
+            .putString("serverToken", s.serverToken)
+            .putString("deviceId", s.deviceId)
+            .putBoolean("onboarded", s.onboarded)
             .apply()
     }
 }

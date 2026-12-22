@@ -96,16 +96,30 @@ Ayarlar eksikse sunucu başlamaz ve hangi ayarın eksik olduğunu yazar.
    ```bash
    sudo ufw allow OpenSSH && sudo ufw allow 80 && sudo ufw allow 443 && sudo ufw enable
    ```
-5. **Başlatın**
+5. **Başlatın** (GitHub'da hazır derlenmiş imaj çekilir)
    ```bash
-   docker compose up -d --build
+   docker compose pull
+   docker compose up -d
    docker compose logs -f server   # "sunucusu :8080 portunda başlıyor" satırını görün
    curl https://api.alanadi.com/health   # "ok"
    ```
 6. **Güncelleme**
    ```bash
-   git pull && docker compose up -d --build
+   git pull && docker compose pull && docker compose up -d
    ```
+
+### Hazır imaj (GitHub Container Registry)
+
+`main` dalına her yüklemede GitHub Actions sunucuyu derler, testlerini çalıştırır ve imajı yayınlar:
+
+- `ghcr.io/turkishdizayn/ai-ceviri-server:latest` — son sürüm
+- `ghcr.io/turkishdizayn/ai-ceviri-server:<commit>` — belirli bir sürüme sabitlemek için
+
+İlk yayından sonra paket GitHub'da **özel (private)** olabilir. Sunucunun şifresiz çekebilmesi için GitHub → profil → *Packages* → `ai-ceviri-server` → *Package settings* → *Change visibility* → **Public** yapın; ya da sunucuda bir kez `docker login ghcr.io` ile giriş yapın (kullanıcı adı + `read:packages` yetkili kişisel erişim jetonu).
+
+### Uygulamayı bağlamak
+
+Uygulamada **Ayarlar → Tercumo hesabı → Sunucu adresi** alanına alan adınızı yazıp **Bağlan**'a basın (ilk açılış rehberinde de sorulur). Uygulama cihazı otomatik kaydeder, jetonu saklar; API anahtarı girmek gerekmez. Premium kodlar aynı ekrandan kullanılır.
 
 Veritabanı yedeği: `docker compose exec db pg_dump -U aiceviri aiceviri > yedek.sql`
 

@@ -15,7 +15,15 @@ import com.aiceviri.app.audio.SwitchingTextToSpeech
 import com.aiceviri.app.data.AppSettings
 import com.aiceviri.app.data.ConversationStore
 import com.aiceviri.app.photo.PhotoTextRecognizer
+import com.aiceviri.app.net.ServerClient
+import com.aiceviri.core.account.AccountInfo
 import com.aiceviri.core.audio.AudioClip
+import com.aiceviri.core.evo.EvoAction
+import com.aiceviri.core.evo.EvoLine
+import com.aiceviri.core.evo.EvoMood
+import com.aiceviri.core.evo.EvoScript
+import com.aiceviri.core.model.ApiHttpException
+import com.aiceviri.core.model.ApiKeyMissingException
 import com.aiceviri.core.audio.AudioMath
 import com.aiceviri.core.audio.UtteranceSegmenter
 import com.aiceviri.core.model.ConversationRecord
@@ -55,7 +63,7 @@ enum class Mode(val title: String, val icon: String, val short: String, val desc
     ),
 }
 
-enum class Screen { HOME, CONVERSATION, SETTINGS, PHOTO, RECORDS, RECORD_DETAIL }
+enum class Screen { WELCOME, HOME, CONVERSATION, SETTINGS, PHOTO, RECORDS, RECORD_DETAIL }
 
 enum class Status(val label: String) {
     IDLE("Hazır"),
@@ -89,7 +97,23 @@ data class UiState(
     /** Ayarlar > Test sonuçları. */
     val testing: Boolean = false,
     val diagnostic: String? = null,
-)
+    /** Evo'nun şu an söylediği (uyarı, ipucu). Çeviri metni değildir. */
+    val evo: EvoLine? = null,
+    /** Sunucu modunda hesap durumu. */
+    val account: AccountInfo? = null,
+    val accountBusy: Boolean = false,
+    val accountMessage: String? = null,
+) {
+    /** Konuşma durumuna göre Evo'nun yüzü. */
+    val evoMood: EvoMood
+        get() = when {
+            evo?.mood == EvoMood.WORRIED -> EvoMood.WORRIED
+            status == Status.LISTENING -> EvoMood.LISTENING
+            status == Status.TRANSCRIBING || status == Status.TRANSLATING -> EvoMood.THINKING
+            status == Status.SPEAKING -> EvoMood.SPEAKING
+            else -> EvoMood.IDLE
+        }
+}
 
 class TranslatorViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -125,9 +149,7 @@ class TranslatorViewModel(application: Application) : AndroidViewModel(applicati
             onFallback = { e ->
                 if (!ttsFallbackWarned) {
                     ttsFallbackWarned = true
-                    _state.update {
-                        it.copy(error = "Bulut sesi kullanılamadı, telefonun sesiyle okunuyor.\n${e.userMessage()}")
-                    }
+                    _state.update { it.copy(evo = EvoScript.cloudVoiceFallback()) }
                 }
             },
         ),
@@ -146,12 +168,19 @@ class TranslatorViewModel(application: Application) : AndroidViewModel(applicati
     private var sessionStart: Long = System.currentTimeMillis()
     private var sessionMode: String = ""
 
+    private val serverClient = ServerClient()
+
+    init {
+        if (!settingsRepo.current.onboarded) _state.update { it.copy(screen = Screen.WELCOME) }
+        if (settingsRepo.current.useServer) refreshAccount()
+    }
+
     // ---------- Navigasyon ----------
 
     fun open(mode: Mode) {
         stopListening()
         startSession(mode.name)
-        _state.update { it.copy(screen = Screen.CONVERSATION, mode = mode, error = null) }
+        _state.update { it.copy(screen = Screen.CONVERSATION, mode = mode, error = null, evo = null) }
         headsetButton.setActive(true)
         if (mode != Mode.FACE_TO_FACE) startListening(null)
     }
@@ -159,7 +188,7 @@ class TranslatorViewModel(application: Application) : AndroidViewModel(applicati
     fun openPhoto() {
         stopListening()
         startSession("PHOTO")
-        _state.update { it.copy(screen = Screen.PHOTO, photo = PhotoState(), error = null) }
+        _state.update { it.copy(screen = Screen.PHOTO, photo = PhotoState(), error = null, evo = null) }
     }
 
     fun openSettings() {
@@ -189,14 +218,106 @@ class TranslatorViewModel(application: Application) : AndroidViewModel(applicati
         player.stop()
         headsetButton.setActive(false)
         val target = if (_state.value.screen == Screen.RECORD_DETAIL) Screen.RECORDS else Screen.HOME
-        _state.update { it.copy(screen = target, error = null) }
+        _state.update { it.copy(screen = target, error = null, evo = null) }
     }
 
     fun updateSettings(transform: (AppSettings) -> AppSettings) = settingsRepo.update(transform)
 
     fun swapLanguages() = settingsRepo.update { it.copy(languageA = it.languageB, languageB = it.languageA) }
 
-    fun dismissError() = _state.update { it.copy(error = null) }
+    fun dismissError() = _state.update { it.copy(error = null, evo = null) }
+
+    /** Evo'nun önerdiği eylem. */
+    fun onEvoAction(action: EvoAction) {
+        _state.update { it.copy(evo = null, error = null) }
+        when (action) {
+            EvoAction.OPEN_SETTINGS, EvoAction.ENTER_CODE -> openSettings()
+            EvoAction.RUN_MIC_TEST -> { openSettings(); runMicTest() }
+            EvoAction.RETRY -> Unit
+        }
+    }
+
+    fun finishOnboarding() {
+        settingsRepo.update { it.copy(onboarded = true) }
+        _state.update { it.copy(screen = Screen.HOME) }
+    }
+
+    // ---------- Tercumo hesabı (sunucu) ----------
+
+    /** Sunucuya bağlanır: cihazı kaydeder, jetonu saklar. */
+    fun connectServer(input: String, onDone: (Boolean) -> Unit = {}) {
+        val url = AccountInfo.normalizeServerUrl(input)
+        if (url == null) {
+            _state.update { it.copy(accountMessage = "Geçerli bir https adresi girin (ör. api.tercumo.com).") }
+            onDone(false)
+            return
+        }
+        viewModelScope.launch {
+            _state.update { it.copy(accountBusy = true, accountMessage = null) }
+            try {
+                val info = serverClient.register(url, settingsRepo.current.deviceId)
+                settingsRepo.update { it.copy(serverUrl = url, serverToken = info.token.orEmpty(), speakTranslations = true) }
+                _state.update { it.copy(account = info, accountMessage = "Bağlandı.") }
+                onDone(true)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { it.copy(accountMessage = "Bağlanılamadı: ${e.userMessage().substringBefore('\n')}") }
+                onDone(false)
+            } finally {
+                _state.update { it.copy(accountBusy = false) }
+            }
+        }
+    }
+
+    fun disconnectServer() {
+        settingsRepo.update { it.copy(serverUrl = "", serverToken = "") }
+        _state.update { it.copy(account = null, accountMessage = "Sunucu bağlantısı kaldırıldı.") }
+    }
+
+    /** Hesap durumunu yeniler; jeton geçersizse cihazı yeniden kaydeder. */
+    fun refreshAccount() {
+        val s = settingsRepo.current
+        if (!s.useServer) return
+        viewModelScope.launch {
+            try {
+                val info = try {
+                    serverClient.me(s.serverUrl, s.serverToken)
+                } catch (e: ApiHttpException) {
+                    if (e.code != 401) throw e
+                    serverClient.register(s.serverUrl, s.deviceId).also { reg ->
+                        settingsRepo.update { it.copy(serverToken = reg.token.orEmpty()) }
+                    }
+                }
+                _state.update { st -> st.copy(account = info, evo = st.evo ?: EvoScript.quotaLow(info.remainingSecondsToday)) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { it.copy(accountMessage = "Hesap bilgisi alınamadı: ${e.userMessage().substringBefore('\n')}") }
+            }
+        }
+    }
+
+    fun redeemCode(code: String) {
+        val s = settingsRepo.current
+        if (!s.useServer || code.isBlank()) return
+        viewModelScope.launch {
+            _state.update { it.copy(accountBusy = true, accountMessage = null) }
+            try {
+                val info = serverClient.redeem(s.serverUrl, s.serverToken, code.trim())
+                val days = info.premiumDaysLeft(System.currentTimeMillis())
+                _state.update { it.copy(account = info, evo = EvoScript.premiumActivated(days), accountMessage = "Premium açıldı.") }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: ApiHttpException) {
+                _state.update { it.copy(accountMessage = e.serviceMessage ?: e.userMessage()) }
+            } catch (e: Exception) {
+                _state.update { it.copy(accountMessage = e.userMessage()) }
+            } finally {
+                _state.update { it.copy(accountBusy = false) }
+            }
+        }
+    }
 
     /** Ekranı temizler ve yeni bir kayıt başlatır (eski konuşma Kayıtlar'da kalır). */
     fun clearConversation() {
@@ -242,8 +363,8 @@ class TranslatorViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     private fun startListening(speaker: Speaker?, singleUtterance: Boolean = false) {
-        if (settingsRepo.current.apiKey.isBlank()) {
-            _state.update { it.copy(error = "Önce Ayarlar'dan API anahtarınızı girin.") }
+        if (!settingsRepo.current.hasCredentials) {
+            _state.update { it.copy(evo = EvoScript.forError(ApiKeyMissingException())) }
             return
         }
         val previous = captureJob
@@ -281,15 +402,7 @@ class TranslatorViewModel(application: Application) : AndroidViewModel(applicati
                     if (!warnedSilence && frames == 250 && peak < 0.002) {
                         // 5 sn boyunca neredeyse hiç ses yok: mikrofon gerçekten çalışmıyor
                         warnedSilence = true
-                        _state.update {
-                            it.copy(
-                                error = "Mikrofondan ses gelmiyor. " + if (usingHeadsetMic) {
-                                    "Ayarlar'dan \"Kulaklık mikrofonunu kullan\"ı kapatıp telefon mikrofonunu deneyin."
-                                } else {
-                                    "Başka bir uygulama mikrofonu kullanıyor olabilir; Ayarlar > Mikrofon testi ile kontrol edin."
-                                },
-                            )
-                        }
+                        _state.update { it.copy(evo = EvoScript.noMicSignal(usingHeadsetMic)) }
                     }
                     if (ptt != null) {
                         ptt.add(frame)
@@ -311,7 +424,7 @@ class TranslatorViewModel(application: Application) : AndroidViewModel(applicati
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _state.update { it.copy(error = e.userMessage()) }
+                _state.update { it.copy(evo = EvoScript.forError(e)) }
             } finally {
                 if (usingHeadsetMic) router.stopHeadsetMic()
                 _state.update {
@@ -337,7 +450,7 @@ class TranslatorViewModel(application: Application) : AndroidViewModel(applicati
         if (clip != null) {
             handleClip(clip, speaker)
         } else {
-            _state.update { it.copy(pendingText = "Ses çok kısa, butona basıp konuşun, bitince tekrar basın.") }
+            _state.update { it.copy(evo = EvoLine(EvoMood.IDLE, "Ses çok kısaydı. Butona basıp konuş, bitince tekrar bas.")) }
         }
         stopListening()
     }
@@ -415,7 +528,7 @@ class TranslatorViewModel(application: Application) : AndroidViewModel(applicati
                     peak < 0.02 -> "  ⚠️ çok düşük"
                     else -> "  ✅"
                 }
-                if (settingsRepo.current.apiKey.isBlank()) {
+                if (!settingsRepo.current.hasCredentials) {
                     lines += "Konuşma tanıma: API anahtarı girilmemiş ❌"
                 } else {
                     _state.update { it.copy(diagnostic = (lines + "Konuşma tanıma deneniyor…").joinToString("\n")) }
@@ -465,8 +578,8 @@ class TranslatorViewModel(application: Application) : AndroidViewModel(applicati
     // ---------- Foto Çeviri ----------
 
     fun translatePhoto(uri: Uri) {
-        if (settingsRepo.current.apiKey.isBlank()) {
-            _state.update { it.copy(error = "Önce Ayarlar'dan API anahtarınızı girin.") }
+        if (!settingsRepo.current.hasCredentials) {
+            _state.update { it.copy(evo = EvoScript.forError(ApiKeyMissingException())) }
             return
         }
         viewModelScope.launch {
@@ -513,23 +626,21 @@ class TranslatorViewModel(application: Application) : AndroidViewModel(applicati
             is PipelineEvent.Transcribing -> _state.update { it.copy(status = Status.TRANSCRIBING, pendingText = null) }
             is PipelineEvent.Transcribed -> _state.update { it.copy(status = Status.TRANSLATING, pendingText = event.text) }
             is PipelineEvent.Translated -> {
-                _state.update { it.copy(turns = pipeline.history.all, pendingText = null) }
+                _state.update { st ->
+                    // Başarılı çeviri: Evo'nun "anlayamadım" türü uyarıları kalkar
+                    st.copy(turns = pipeline.history.all, pendingText = null, evo = st.evo?.takeIf { it.action == EvoAction.ENTER_CODE })
+                }
                 saveSession()
+                if (settingsRepo.current.useServer) refreshAccount()
             }
             is PipelineEvent.Speaking -> _state.update { it.copy(status = Status.SPEAKING) }
-            is PipelineEvent.Discarded -> _state.update {
-                it.copy(pendingText = "Konuşma anlaşılamadı, tekrar deneyin.")
-            }
+            is PipelineEvent.Discarded -> _state.update { it.copy(evo = EvoScript.notUnderstood()) }
             is PipelineEvent.Idle -> _state.update {
-                it.copy(
-                    status = if (it.listening) Status.LISTENING else Status.IDLE,
-                    // "anlaşılamadı" uyarısı ekranda kalsın, ara metinler temizlensin
-                    pendingText = it.pendingText?.takeIf { t -> t.startsWith("Konuşma anlaşılamadı") || t.startsWith("Ses çok kısa") },
-                )
+                it.copy(status = if (it.listening) Status.LISTENING else Status.IDLE, pendingText = null)
             }
             is PipelineEvent.Failed -> _state.update {
                 it.copy(
-                    error = event.error.userMessage(),
+                    evo = EvoScript.forError(event.error),
                     status = if (it.listening) Status.LISTENING else Status.IDLE,
                     pendingText = null,
                 )
